@@ -1152,22 +1152,22 @@
 			}
 			
 			
-			// SÁBADO (07h às 11h = 4h) → até 4h normal, resto 50% (com tolerância)
+			// SÁBADO (07h às 11h = 4h) → madrugada sempre 50%; expediente até 4h normal, resto 50%
 			else if (dow === 6) {
 			    cargaInfo = 240;
 			    tolerou = regular > 0 && regular !== 240 && Math.abs(regular - 240) <= TOLERANCIA_DIA;
-			    tot = aplicarTolerancia(regular, 240) + madrugada;
-			    normal = Math.min(tot, 240);
-			    e50 = Math.max(0, tot - 240);
+			    const regularAj = aplicarTolerancia(regular, 240);
+			    normal = Math.min(regularAj, 240);
+			    e50 = Math.max(0, regularAj - 240) + madrugada;
 			}
 			
-			// SEGUNDA a SEXTA → até 8h normal, resto 50% (com tolerância)
+			// SEGUNDA a SEXTA → madrugada sempre 50%; expediente até 8h normal, resto 50%
 			else {
 			    cargaInfo = 480;
 			    tolerou = regular > 0 && regular !== 480 && Math.abs(regular - 480) <= TOLERANCIA_DIA;
-			    tot = aplicarTolerancia(regular, 480) + madrugada;
-			    normal = Math.min(tot, 480);
-			    e50 = Math.max(0, tot - 480);
+			    const regularAj = aplicarTolerancia(regular, 480);
+			    normal = Math.min(regularAj, 480);
+			    e50 = Math.max(0, regularAj - 480) + madrugada;
 			}
 			
 			tr.querySelector(".tot").innerText = fmt(normal);
