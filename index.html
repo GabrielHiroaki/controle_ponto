@@ -1008,12 +1008,12 @@
 			    return (v > 0 ? "+" : "-") + fmt(Math.abs(v));
 			}
 
-			function preencherInfo(tr, mad, reg, carga, tolerou){
+			function preencherInfo(tr, mad, reg, carga, tolerou, forcarDif){
 			    tr.querySelector(".i-mad").innerText = fmt(mad);
 			    tr.querySelector(".i-reg").innerText = fmt(reg);
-
+			
 			    const difEl = tr.querySelector(".i-dif");
-			    if(!carga || reg === 0){
+			    if(!carga || (reg === 0 && !forcarDif)){
 			        difEl.innerText = "—";
 			        difEl.className = "i-dif neu";
 			    }else{
@@ -1021,7 +1021,7 @@
 			        difEl.innerText = fmtSinal(dif);
 			        difEl.className = "i-dif " + (dif > 0 ? "pos" : dif < 0 ? "neg" : "neu");
 			    }
-
+			
 			    tr.querySelector(".i-tol").innerHTML = tolerou
 			        ? `<span class="tag on">aplicada</span>`
 			        : `<span class="tag off">—</span>`;
@@ -1044,25 +1044,13 @@
 				return;
 			}
 			
-			if(status === "Falta"){
-				tr.classList.add("falta");
-				zera(tr); 
-                clearTimeout(timerSalvar);
-                timerSalvar = setTimeout(salvar, 400);
-				soma(); 
-				return;
-			}
 			if(status === "Atestado"){
 				tr.classList.add("atestado");
 				// continua cálculo normal, não zera
 			}
 			
-			if(status === "Folga" || status === "Falta"){
-				zera(tr);
-                clearTimeout(timerSalvar);
-                timerSalvar = setTimeout(salvar, 400);
-				soma();
-				return;
+			if(status === "Falta"){
+			    tr.classList.add("falta");
 			}
 
             if(status === "Feriado"){
@@ -1106,6 +1094,28 @@
 			    String(dia).padStart(2, "0");
 			
 			let dow = new Date(ano, mes, dia).getDay();
+			if (status === "Falta") {
+			    let carga = 0;
+			    if (dow >= 1 && dow <= 5) carga = 480;   // SEG a SEX → 8h
+			    if (dow === 6) carga = 240;              // SÁBADO → 4h
+			
+			    // horas dentro do expediente → horas normais (sem tolerância)
+			    const normalF = Math.min(regular, carga);
+			    // madrugada (e eventual excesso) → 50%
+			    const e50F = Math.max(0, regular - carga) + madrugada;
+			
+			    tr.querySelector(".tot").innerText  = fmt(normalF);
+			    tr.querySelector(".e50").innerText  = fmt(e50F);
+			    tr.querySelector(".e100").innerText = "00:00";
+			
+			    // Dif. jornada = só o expediente - carga (madrugada fica de fora)
+			    preencherInfo(tr, madrugada, regular, carga, false, true);
+			
+			    clearTimeout(timerSalvar);
+			    timerSalvar = setTimeout(salvar, 400);
+			    soma();
+			    return;
+			}
 			if (status === "Atestado") {
 				let carga = 0;
 			
