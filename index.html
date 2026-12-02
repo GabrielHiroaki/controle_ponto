@@ -827,7 +827,7 @@
 
 					pdf.rect(x, top, dayW, headerH, "FD");
 					pdf.setFont("helvetica","normal");
-					pdf.setFontSize(8);
+					pdf.setFontSize(dayW < 8 ? 6 : 8);
 					pdf.text(diasSemana[dow], x + dayW/2, top + 4.5, {align:"center"});
 					pdf.setFont("helvetica","bold");
 					pdf.setFontSize(12);
