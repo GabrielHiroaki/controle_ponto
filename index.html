@@ -764,120 +764,146 @@
 				const mes = Number(document.getElementById("escMes").value);
 				const dias = semanasEsc(ano,mes).flat();
 				const nomes = funcionarios.filter(n => escDados[n]);
-
+			
 				if(!dias.length || !nomes.length){
 					alert("Não há escala para imprimir neste mês.");
 					return;
 				}
-
+			
 				const { jsPDF } = window.jspdf;
 				const pdf = new jsPDF("l","mm","a4");     // paisagem
 				const W = 297, H = 210, M = 10;
 				const fer = feriadosDoAno(ano);
 				const meses = ["JANEIRO","FEVEREIRO","MARÇO","ABRIL","MAIO","JUNHO",
 							"JULHO","AGOSTO","SETEMBRO","OUTUBRO","NOVEMBRO","DEZEMBRO"];
-
+			
 				/* ===== TÍTULO ===== */
 				pdf.setFont("helvetica","bold");
 				pdf.setFontSize(22);
 				pdf.text(`ESCALA DE TRABALHO - ${meses[mes]} / ${ano}`, W/2, 16, {align:"center"});
-
+			
 				pdf.setFont("helvetica","normal");
 				pdf.setFontSize(11);
 				pdf.text(
 					`Período: ${pad2(dias[0])}/${pad2(mes+1)} a ${pad2(dias[dias.length-1])}/${pad2(mes+1)}   |   Jornada de 42h semanais (8h24 por dia trabalhado)   |   2 folgas por semana`,
 					W/2, 23, {align:"center"}
 				);
+			
 				const feriadosMes = dias
 					.map(d => fer.find(f => f.data === dataStrDia(ano,mes,d)))
 					.filter(Boolean);
+			
+				/* ===== BLOCOS: mês com mais de 30 dias é dividido em 2 faixas ===== */
+				const LIMITE_UM_BLOCO = 28;   // para dividir também meses de 30 dias, use 28
+				const meio = Math.ceil(dias.length / 2);
+				const blocos = dias.length > LIMITE_UM_BLOCO
+					? [dias.slice(0, meio), dias.slice(meio)]
+					: [dias];
+				const nB = blocos.length;
+				const maxCols = Math.max(...blocos.map(b => b.length));
+			
 				/* ===== MEDIDAS ===== */
-				const top = 29, headerH = 13, legendaH = 14 + feriadosMes.length * 5;
-				const avail = H - M - legendaH - top - headerH;
-				const rowH = Math.min(14, avail / nomes.length);
+				const top = 29, headerH = 13, gap = 8;
+				const legendaH = 14 + feriadosMes.length * 5;
+				const avail = H - M - legendaH - top - headerH*nB - gap*(nB-1);
+				const rowH = Math.min(14, avail / (nomes.length * nB));
 				const fs = Math.max(5, Math.min(14, rowH));
-
+			
 				pdf.setFont("helvetica","bold");
 				pdf.setFontSize(fs);
 				let maxNome = 0;
 				nomes.forEach(n => { maxNome = Math.max(maxNome, pdf.getTextWidth(n)); });
 				const nameW = Math.min(70, Math.max(35, maxNome + 6));
-
-				const dayW = Math.min(16, (W - 2*M - nameW) / dias.length);
-				const tableW = nameW + dayW * dias.length;
-				const x0 = (W - tableW) / 2;
-
-				pdf.setDrawColor(90);
-				pdf.setLineWidth(0.2);
-
-				/* ===== CABEÇALHO ===== */
-				pdf.setFillColor(235);
-				pdf.rect(x0, top, nameW, headerH, "FD");
-				pdf.setTextColor(0);
-				pdf.setFontSize(11);
-				pdf.text("Funcionário", x0 + 3, top + headerH/2 + 1.5);
-
-				dias.forEach((d,i)=>{
-					const x = x0 + nameW + i*dayW;
-					const dow = new Date(ano,mes,d).getDay();
-					const ehFer = fer.some(f => f.data === dataStrDia(ano,mes,d));
-
-					if(ehFer){ pdf.setFillColor(170); pdf.setTextColor(0); }
-					else { pdf.setFillColor(235); pdf.setTextColor(0); }
-
-					pdf.rect(x, top, dayW, headerH, "FD");
-					pdf.setFont("helvetica","normal");
-					pdf.setFontSize(dayW < 8 ? 6 : 8);
-					pdf.text(diasSemana[dow], x + dayW/2, top + 4.5, {align:"center"});
-					pdf.setFont("helvetica","bold");
-					pdf.setFontSize(12);
-					pdf.text(String(d), x + dayW/2, top + 10.5, {align:"center"});
-				});
-
-				/* ===== LINHAS ===== */
-				nomes.forEach((nome,r)=>{
-					const y = top + headerH + r*rowH;
-					const arr = escDados[nome];
-
-					pdf.setFillColor(r % 2 ? 242 : 255);
-					pdf.rect(x0, y, nameW, rowH, "FD");
-
+			
+				const dayW = Math.min(16, (W - 2*M - nameW) / maxCols);
+				const x0 = (W - (nameW + dayW * maxCols)) / 2;
+				const pequeno = dayW < 8;
+			
+				/* ===== DESENHA UMA FAIXA ===== */
+				function desenhaBloco(diasB, yTop){
+					const tableW = nameW + dayW * diasB.length;
+			
+					pdf.setDrawColor(90);
+					pdf.setLineWidth(0.2);
+			
+					/* cabeçalho */
+					pdf.setFillColor(235);
+					pdf.rect(x0, yTop, nameW, headerH, "FD");
 					pdf.setTextColor(0);
 					pdf.setFont("helvetica","bold");
-					pdf.setFontSize(fs);
-					pdf.text(nome, x0 + 3, y + rowH/2 + fs*0.14);
-
-					dias.forEach((d,i)=>{
+					pdf.setFontSize(11);
+					pdf.text("Funcionário", x0 + 3, yTop + headerH/2 + 1.5);
+			
+					diasB.forEach((d,i)=>{
 						const x = x0 + nameW + i*dayW;
-						const folga = arr[d-1] === "F";
-
-						if(folga) pdf.setFillColor(70);
-						else pdf.setFillColor(r % 2 ? 242 : 255);
-
-						pdf.rect(x, y, dayW, rowH, "FD");
-
-						if(folga){
-							pdf.setTextColor(255);
-							pdf.setFont("helvetica","bold");
-							pdf.setFontSize(fs);
-							pdf.text("F", x + dayW/2, y + rowH/2 + fs*0.14, {align:"center"});
+						const dow = new Date(ano,mes,d).getDay();
+						const ehFer = fer.some(f => f.data === dataStrDia(ano,mes,d));
+			
+						if(ehFer){ pdf.setFillColor(170); pdf.setTextColor(0); }
+						else { pdf.setFillColor(235); pdf.setTextColor(0); }
+			
+						pdf.rect(x, yTop, dayW, headerH, "FD");
+						pdf.setFont("helvetica","normal");
+						pdf.setFontSize(pequeno ? 6 : 8);
+						pdf.text(diasSemana[dow], x + dayW/2, yTop + 4.5, {align:"center"});
+						pdf.setFont("helvetica","bold");
+						pdf.setFontSize(pequeno ? 9 : 12);
+						pdf.text(String(d), x + dayW/2, yTop + 10.5, {align:"center"});
+					});
+			
+					/* linhas dos funcionários */
+					nomes.forEach((nome,r)=>{
+						const y = yTop + headerH + r*rowH;
+						const arr = escDados[nome];
+			
+						pdf.setFillColor(r % 2 ? 242 : 255);
+						pdf.rect(x0, y, nameW, rowH, "FD");
+			
+						pdf.setTextColor(0);
+						pdf.setFont("helvetica","bold");
+						pdf.setFontSize(fs);
+						pdf.text(nome, x0 + 3, y + rowH/2 + fs*0.14);
+			
+						diasB.forEach((d,i)=>{
+							const x = x0 + nameW + i*dayW;
+							const folga = arr[d-1] === "F";
+			
+							if(folga) pdf.setFillColor(70);
+							else pdf.setFillColor(r % 2 ? 242 : 255);
+			
+							pdf.rect(x, y, dayW, rowH, "FD");
+			
+							if(folga){
+								pdf.setTextColor(255);
+								pdf.setFont("helvetica","bold");
+								pdf.setFontSize(fs);
+								pdf.text("F", x + dayW/2, y + rowH/2 + fs*0.14, {align:"center"});
+							}
+						});
+					});
+			
+					/* linha grossa entre semanas (depois do domingo) */
+					const yFim = yTop + headerH + nomes.length*rowH;
+					pdf.setDrawColor(0);
+					pdf.setLineWidth(0.8);
+					diasB.forEach((d,i)=>{
+						if(new Date(ano,mes,d).getDay() === 0 && i < diasB.length-1){
+							const x = x0 + nameW + (i+1)*dayW;
+							pdf.line(x, yTop, x, yFim);
 						}
 					});
+					pdf.setLineWidth(0.5);
+					pdf.rect(x0, yTop, tableW, yFim - yTop);
+			
+					return yFim;
+				}
+			
+				let y = top, yFim = top;
+				blocos.forEach(b => {
+					yFim = desenhaBloco(b, y);
+					y = yFim + gap;
 				});
-
-				/* ===== LINHA GROSSA ENTRE SEMANAS (depois do domingo) ===== */
-				const yFim = top + headerH + nomes.length*rowH;
-				pdf.setDrawColor(0);
-				pdf.setLineWidth(0.8);
-				dias.forEach((d,i)=>{
-					if(new Date(ano,mes,d).getDay() === 0 && i < dias.length-1){
-						const x = x0 + nameW + (i+1)*dayW;
-						pdf.line(x, top, x, yFim);
-					}
-				});
-				pdf.setLineWidth(0.5);
-				pdf.rect(x0, top, tableW, yFim - top);
-
+			
 				/* ===== LEGENDA ===== */
 				const yl = yFim + 8;
 				pdf.setFontSize(10);
@@ -885,21 +911,23 @@
 				pdf.setTextColor(0);
 				pdf.setLineWidth(0.2);
 				pdf.setDrawColor(90);
-
+			
 				pdf.setFillColor(70);  pdf.rect(x0, yl-3.5, 6, 5, "FD");
 				pdf.text("F = Folga", x0 + 8, yl);
-
+			
 				pdf.setFillColor(255,255,255); pdf.rect(x0 + 40, yl-3.5, 6, 5, "FD");
 				pdf.text("Branco = Trabalho", x0 + 48, yl);
-
+			
 				pdf.setFillColor(170);  pdf.rect(x0 + 100, yl-3.5, 6, 5, "FD");
 				pdf.text("Feriado", x0 + 108, yl);
+			
 				pdf.setFontSize(9);
 				feriadosMes.forEach((f,i)=>{
 					const d = Number(f.data.slice(8,10));
 					const dow = diasSemana[new Date(ano,mes,d).getDay()];
 					pdf.text(`${pad2(d)}/${pad2(mes+1)} (${dow}) - ${f.nome}`, x0 + 100, yl + 6 + i*5);
 				});
+			
 				pdf.save(`Escala_${pad2(mes+1)}_${ano}.pdf`);
 			}
 			/* ========= TOLERÂNCIA CLT (Art. 58, §1º) ========= */
