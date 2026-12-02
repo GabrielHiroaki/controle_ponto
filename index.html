@@ -548,7 +548,7 @@
 					w.fim = d; w.m50 += e50; w.m100 += e100;
 
 					// FALTA injustificada em dia de trabalho (não conta em folga da escala nem feriado)
-					if(tr && tr.children[1].querySelector("select").value === "Falta" && !descanso && !ehFolgaEscala(d,dow)){
+					if(tr && tr.children[1].querySelector("select").value === "Falta" && !ehFer && !ehFolgaEscala(d,dow)){
 						const faltou = Math.max(0, CARGA_NOVA - toMin(tr.querySelector(".i-reg").innerText));
 						w.falta = true; w.faltaMin += faltou;
 						B.faltaMin += faltou; B.faltaDias++;
