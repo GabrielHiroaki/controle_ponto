@@ -200,24 +200,33 @@
 			.neg{color:var(--danger)}
 			.neu{color:var(--muted)}
 			.i-mad,.i-reg,.i-dif{font-weight:600;white-space:nowrap}
-
+			tr.escF td:first-child{box-shadow:inset 3px 0 0 #a78bfa}
 			/* RESPONSIVO */
 			@media (max-width: 1200px) {
 			table {
 			font-size: 11px;
 			}
 			}
+			
 		</style>
 	</head>
 	<body>
 		<div class="container">
 			<h2>Controle de Ponto</h2>
+			<div style="text-align:center;margin-bottom:10px">
+			  <button onclick="abrirEscalas()">📆 Escalas</button>
+			</div>
 			<h3>👤 Funcionários</h3>
 			<select id="funcionario"></select>
 			<input id="novoFunc" placeholder="Nome do funcionário">
 			<button onclick="addFuncionario()">Adicionar</button>
 			<button onclick="editarFuncionario()">Editar</button>
+			<button onclick="arquivarFuncionario()">📦 Arquivar</button>
 			<button onclick="remFuncionario()">Excluir</button>
+			<span id="boxArquivados" style="display:none;margin-left:12px">
+			  Arquivados: <select id="selArquivados"></select>
+			  <button onclick="restaurarFuncionario()">Restaurar</button>
+			</span>
 			<hr>
 			<h3>📅 Período</h3>
 			Mês: <select id="mes"></select>
@@ -319,6 +328,19 @@
 			    background:#020617;
 			"></div>
 		</div>
+		<div id="modalEsc" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:50;padding:20px;overflow:auto">
+		<div style="max-width:1500px;margin:auto;background:var(--card);border-radius:14px;padding:20px">
+			<h3 style="margin-top:0">📆 Escalas — jornada 42h (a partir de 16/12/2026)</h3>
+			Mês: <select id="escMes"></select>
+			Ano: <select id="escAno"></select>
+			<button onclick="gerarEscalaTodos()">⚙️ Gerar escala</button>
+			<button class="success" onclick="salvarEscala()">💾 Salvar</button>
+			<button onclick="exportarEscalaPDF()">📄 PDF (A4)</button>
+			<button class="danger" onclick="fecharEscalas()">Fechar</button>
+			<div id="escInfo" style="margin:10px 0;font-size:13px;color:var(--muted)"></div>
+			<div style="overflow-x:auto"><table id="escTabela"></table></div>
+		</div>
+		</div>
         <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
         import { getFirestore, doc, setDoc, getDoc, collection, getDocs , deleteDoc} from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
@@ -362,7 +384,524 @@
             const nomeFeriado = document.getElementById("nomeFeriado");
             const listaFeriados = document.getElementById("listaFeriados");
 			let timerSalvar;
+			/* ========= NOVA JORNADA 42h (a partir de 16/12/2026) ========= */
+			const DATA_NOVA_JORNADA = "2026-12-16";
+			const CARGA_NOVA = 504; // 42h / 5 dias = 8h24
+			const DOMINGO_MAX_SEQ = 99; // 99 = exatamente 1 domingo de folga no mês. Use 2 ou 3 para também respeitar "a cada 3/4 semanas"
+			let escalaAtual = null; // escala do funcionário selecionado ("TTFFT...")
+			let escDados = {};      // modal: { nome: ["T","F",...,"-"] }
 
+			function pad2(n){ return String(n).padStart(2,"0"); }
+			function dataStrDia(ano,mes,d){ return ano+"-"+pad2(mes+1)+"-"+pad2(d); }
+
+			function ehFolgaEscala(dia,dow){
+				const c = escalaAtual ? escalaAtual[dia-1] : null;
+				if(c === "T" || c === "F") return c === "F";
+				return dow === 0 || dow === 6; // sem escala salva: sáb/dom
+			}
+
+			async function carregarEscalaMes(){
+				escalaAtual = null;
+				if(!funcSel.value) return;
+				try{
+					const snap = await getDoc(doc(db,"escalas",`${anoSel.value}_${mesSel.value}`));
+					if(snap.exists()){
+						const s = (snap.data().dados || {})[funcSel.value];
+						if(s) escalaAtual = s;
+					}
+				}catch(e){ console.error("Erro ao carregar escala:", e); }
+			}
+			function diaNovaJornada(tr){
+				const d = Number(tr.children[0].innerText.split("-")[0].trim());
+				return dataStrDia(Number(anoSel.value), Number(mesSel.value), d) >= DATA_NOVA_JORNADA;
+			}
+
+			/* a escala manda no status: F => Folga, T => Normal (só a partir de 16/12) */
+			function aplicarEscalaStatus(){
+				if(!escalaAtual) return;
+				const ano = Number(anoSel.value), mes = Number(mesSel.value);
+				document.querySelectorAll("#tabela tr").forEach((tr,i)=>{
+					const d = i + 1;
+					if(dataStrDia(ano,mes,d) < DATA_NOVA_JORNADA) return;
+					const sel = tr.children[1].querySelector("select");
+					const c = escalaAtual[d-1];
+					let novo = null;
+					if(c === "F" && sel.value === "Normal") novo = "Folga";
+					else if(c === "T" && sel.value === "Folga") novo = "Normal";
+					if(novo){ sel.value = novo; calc(sel); }
+				});
+			}
+
+			function calcNova(tr,status,dataStr,dow,madrugada,regular){
+				const dia = Number(dataStr.slice(8,10));
+				const folgaEsc = ehFolgaEscala(dia,dow);                 // folga conforme a escala (qualquer dia da semana)
+				const folga = status === "Folga" || folgaEsc;
+				if(status === "Folga") tr.classList.add("folga");
+				if(status === "Falta") tr.classList.add("falta");
+				const feriadoDia = status === "Feriado" ||
+					feriadosDoAnoSelecionado().some(f => f.data === dataStr);
+
+				let normal = 0, e50 = 0, e100 = 0, cargaInfo = 0, tolerou = false;
+
+				if(status === "Atestado"){
+					normal = folga ? 0 : CARGA_NOVA;
+
+				}else if(feriadoDia || folga){
+					// feriado ou folga trabalhada: tudo 100% (expediente + madrugada)
+					e100 = regular + madrugada;
+
+				}else if(status === "Falta"){
+					// FALTA: expediente vira hora normal, madrugada vira extra 50%, o resto do dia aparece em "Dif. jornada"
+					cargaInfo = CARGA_NOVA;
+					normal = Math.min(regular, CARGA_NOVA);
+					e50 = Math.max(0, regular - CARGA_NOVA) + madrugada;
+
+				}else{
+					// DIA DE TRABALHO (seg a dom, conforme a escala): expediente até 8h24 normal, madrugada sempre 50%
+					cargaInfo = CARGA_NOVA;
+					tolerou = regular > 0 && regular !== CARGA_NOVA &&
+							Math.abs(regular - CARGA_NOVA) <= TOLERANCIA_DIA;
+					const regularAj = aplicarTolerancia(regular, CARGA_NOVA);
+					normal = Math.min(regularAj, CARGA_NOVA);
+					e50 = Math.max(0, regularAj - CARGA_NOVA) + madrugada;
+				}
+
+				tr.querySelector(".tot").innerText = fmt(normal);
+				tr.querySelector(".e50").innerText = fmt(e50);
+				tr.querySelector(".e100").innerText = fmt(e100);
+
+				if(status === "Atestado") preencherInfo(tr,madrugada,regular,0,false);
+				else preencherInfo(tr,madrugada,regular,cargaInfo,tolerou);
+
+				// FALTA: mostra em "Dif. jornada" quanto faltou para fechar as 8h24 (sem contar madrugada)
+				if(status === "Falta" && !folgaEsc){
+					const difEl = tr.querySelector(".i-dif");
+					const dif = regular - CARGA_NOVA;
+					difEl.innerText = fmtSinal(dif);
+					difEl.className = "i-dif " + (dif < 0 ? "neg" : "neu");
+				}
+
+				clearTimeout(timerSalvar);
+				timerSalvar = setTimeout(salvar, 400);
+				soma();
+			}
+			/* dias de descanso (domingo/feriado) de uma semana inteira seg–dom */
+			function ehDescansoData(dt){
+				if(dt.getDay() === 0) return true;
+				const ds = dt.getFullYear() + "-" + pad2(dt.getMonth()+1) + "-" + pad2(dt.getDate());
+				return feriadosDoAno(dt.getFullYear()).some(f => f.data === ds);
+			}
+			function descansosDaSemana(segunda){
+				let desc = 0;
+				for(let i=0; i<7; i++){
+					const dt = new Date(segunda.getFullYear(), segunda.getMonth(), segunda.getDate()+i);
+					if(ehDescansoData(dt)) desc++;
+				}
+				return {desc, uteis: 7 - desc};
+			}
+
+			/* DSR do período novo, semana a semana: semana com falta perde o DSR */
+			function dsrPeriodoNovo(B){
+				let dsr50 = 0, dsr100 = 0, perdido50 = 0, perdido100 = 0;
+				B.semanas.forEach(w=>{
+					const f = w.uteis > 0 ? w.desc / w.uteis : 0;
+					const d50 = w.m50 * f, d100 = w.m100 * f;
+					if(w.falta){ perdido50 += d50; perdido100 += d100; }
+					else { dsr50 += d50; dsr100 += d100; }
+				});
+				return {dsr50, dsr100, perdido50, perdido100};
+			}
+
+			function coletarPeriodos(){
+				const ano = Number(anoSel.value), mes = Number(mesSel.value);
+				const total = new Date(ano,mes+1,0).getDate();
+				const fer = feriadosDoAnoSelecionado();
+				const rows = document.querySelectorAll("#tabela tr");
+				const A = {m50:0,m100:0,uteis:0,desc:0};                       // até 15/12 (método mensal antigo)
+				const B = {m50:0,m100:0,semanas:[],faltaMin:0,faltaDias:0,dsrPerdidos:0}; // a partir de 16/12
+				const sem = {};
+
+				for(let d=1; d<=total; d++){
+					const ds = dataStrDia(ano,mes,d);
+					const dow = new Date(ano,mes,d).getDay();
+					const nova = ds >= DATA_NOVA_JORNADA;
+					const tr = rows[d-1];
+					const e50  = tr ? toMin(tr.querySelector(".e50").innerText)  : 0;
+					const e100 = tr ? toMin(tr.querySelector(".e100").innerText) : 0;
+					const ehFer = fer.some(f => f.data === ds);
+					const descanso = (dow === 0 || ehFer);
+
+					if(!nova){
+						A.m50 += e50; A.m100 += e100;
+						if(descanso) A.desc++; else A.uteis++;
+						continue;
+					}
+
+					B.m50 += e50; B.m100 += e100;
+					const diaSeg = d - ((dow + 6) % 7);                         // segunda-feira desta semana
+					let w = sem[diaSeg];
+					if(!w){
+						const info = descansosDaSemana(new Date(ano,mes,diaSeg));
+						// (1/6 fixo por semana, como na portaria):
+						w = sem[diaSeg] = {ini:d, fim:d, m50:0, m100:0, desc:1, uteis:6, falta:false, faltaMin:0};
+					}
+					w.fim = d; w.m50 += e50; w.m100 += e100;
+
+					// FALTA injustificada em dia de trabalho (não conta em folga da escala nem feriado)
+					if(tr && tr.children[1].querySelector("select").value === "Falta" && !descanso && !ehFolgaEscala(d,dow)){
+						const faltou = Math.max(0, CARGA_NOVA - toMin(tr.querySelector(".i-reg").innerText));
+						w.falta = true; w.faltaMin += faltou;
+						B.faltaMin += faltou; B.faltaDias++;
+					}
+				}
+				B.semanas = Object.values(sem);
+				B.dsrPerdidos = B.semanas.filter(w => w.falta).length;
+				return {A,B};
+			}
+
+			/* ===== ESCALAS ===== */
+			function esperadoFolgas(n){ return n >= 5 ? 2 : (n >= 3 ? 1 : 0); }
+
+			function semanasEsc(ano,mes){ // semanas seg–dom, só dias >= 16/12/2026
+				const total = new Date(ano,mes+1,0).getDate();
+				const semanas = []; let atual = null;
+				for(let d=1; d<=total; d++){
+					if(!atual || new Date(ano,mes,d).getDay() === 1){ atual = []; semanas.push(atual); }
+					if(dataStrDia(ano,mes,d) >= DATA_NOVA_JORNADA) atual.push(d);
+				}
+				return semanas.filter(s => s.length);
+			}
+
+			/* maior sequência de folgas (F) e de trabalho (T) nos dias 1..ate */
+			function sequenciaMax(arr, ate){
+				let mf = 0, mt = 0, cf = 0, ct = 0;
+				for(let i=0; i<ate; i++){
+					const c = arr[i];
+					if(c === "F"){ cf++; ct = 0; }
+					else if(c === "T"){ ct++; cf = 0; }
+					else { cf = 0; ct = 0; }
+					mf = Math.max(mf, cf);
+					mt = Math.max(mt, ct);
+				}
+				return {mf, mt};
+			}
+			function colDomingo(arr,semanas,ano,mes){
+				const doms = semanas.flat().filter(d => new Date(ano,mes,d).getDay() === 0);
+				const f = doms.filter(d => arr[d-1] === "F").length;
+				const cls = doms.length === 0 ? "neu" : (f === 1 ? "pos" : "neg");
+				return `<td class="${cls}" style="white-space:nowrap;font-weight:600">${f}/${doms.length}</td>`;
+			}
+
+			function gerarEscala(ano,mes,nomes,fixos){
+				const total = new Date(ano,mes+1,0).getDate();
+				const semanas = semanasEsc(ano,mes);
+				const datasFer = feriadosDoAno(ano).map(f => f.data);
+				const ehFer = d => datasFer.includes(dataStrDia(ano,mes,d));
+				const ehDom = d => new Date(ano,mes,d).getDay() === 0;
+
+				// domingos que podem virar folga: semanas com folga a distribuir e que NÃO sejam feriado
+				const domElegiveis = semanas
+					.filter(ds => esperadoFolgas(ds.length) > 0)
+					.map(ds => ds.find(d => ehDom(d) && !ehFer(d)))
+					.filter(Boolean);
+
+				const cont = {};
+				Object.values(fixos || {}).forEach(arr => arr.forEach((c,i)=>{
+					if(c === "F") cont[i+1] = (cont[i+1] || 0) + 1;
+				}));
+				const out = {};
+
+				nomes.forEach((nome,k)=>{
+					const arr = Array.from({length:total},(_,i)=>
+						dataStrDia(ano,mes,i+1) >= DATA_NOVA_JORNADA ? "T" : "-");
+
+					// único domingo de folga deste funcionário (rodízio entre os funcionários)
+					const alvo = domElegiveis.length ? domElegiveis[k % domElegiveis.length] : null;
+					let domTrabSeq = 0;
+
+					semanas.forEach((ds,w)=>{
+						const dispo = ds.filter(d => !ehFer(d));                 // folga nunca cai em feriado
+						const need = Math.min(esperadoFolgas(ds.length), dispo.length);
+						if(!need) return;
+						const n = dispo.length;
+						const fimSemana = ds[ds.length-1];
+						const dom = ds.find(ehDom);
+						const forcaDom  = !!dom && !ehFer(dom) && (dom === alvo || domTrabSeq >= DOMINGO_MAX_SEQ);
+						const proibeDom = !!dom && !forcaDom;                    // os outros domingos não viram folga
+
+						const opcoes = [];
+						if(need === 1){
+							dispo.forEach((d,i)=>opcoes.push({dias:[d], i, gap:0}));
+						}else{
+							for(let i=0; i<n; i++)
+								for(let j=i+1; j<n; j++)
+									opcoes.push({dias:[dispo[i],dispo[j]], i, gap:dispo[j]-dispo[i]-1});
+						}
+
+						let melhor = null, melhorScore = Infinity;
+						opcoes.forEach(op=>{
+							op.dias.forEach(d => arr[d-1] = "F");
+							const {mf,mt} = sequenciaMax(arr, fimSemana);
+							op.dias.forEach(d => arr[d-1] = "T");
+
+							const temDom = !!dom && op.dias.includes(dom);
+							const penal = Math.max(0, mf-2)*10000 + Math.max(0, mt-6)*5000;
+							const semDom = (forcaDom && !temDom) ? 20000 : 0;
+							const domProib = (proibeDom && temDom) ? 30000 : 0;
+							const balanco = op.dias.reduce((s,d)=>s+(cont[d]||0),0)*100;
+							const rodizio = (((op.i-(k+w))%n)+n)%n;
+							const score = penal + semDom + domProib + balanco + rodizio + op.gap;
+							if(score < melhorScore){ melhorScore = score; melhor = op; }
+						});
+
+						melhor.dias.forEach(d=>{ arr[d-1] = "F"; cont[d] = (cont[d]||0) + 1; });
+						if(dom) domTrabSeq = melhor.dias.includes(dom) ? 0 : domTrabSeq + 1;
+					});
+					out[nome] = arr;
+				});
+				return out;
+			}
+
+			function abrirEscalas(){
+				const em = document.getElementById("escMes"), ea = document.getElementById("escAno");
+				if(!em.options.length){
+					for(let m=0; m<12; m++) em.innerHTML += `<option value="${m}">${m+1}</option>`;
+					ea.innerHTML = anoSel.innerHTML;
+					em.onchange = ea.onchange = carregarEscalaModal;
+				}
+				em.value = mesSel.value; ea.value = anoSel.value;
+				document.getElementById("modalEsc").style.display = "block";
+				carregarEscalaModal();
+			}
+			function fecharEscalas(){ document.getElementById("modalEsc").style.display = "none"; }
+
+			async function carregarEscalaModal(){
+				const ano = Number(document.getElementById("escAno").value);
+				const mes = Number(document.getElementById("escMes").value);
+				const salvo = {};
+				try{
+					const snap = await getDoc(doc(db,"escalas",`${ano}_${mes}`));
+					if(snap.exists()){
+						const d = snap.data().dados || {};
+						Object.keys(d).forEach(n => salvo[n] = d[n].split(""));
+					}
+				}catch(e){ console.error(e); }
+				escDados = {};
+				funcionarios.forEach(n => { if(salvo[n]) escDados[n] = salvo[n]; });
+				const faltam = funcionarios.filter(n => !escDados[n]);
+				Object.assign(escDados, gerarEscala(ano,mes,faltam,escDados)); // gera só quem não tem escala salva
+				renderEscala();
+			}
+
+			function gerarEscalaTodos(){
+				if(!confirm("Gerar novamente a escala de TODOS os funcionários deste mês? (só vale depois de Salvar)")) return;
+				const ano = Number(document.getElementById("escAno").value);
+				const mes = Number(document.getElementById("escMes").value);
+				escDados = gerarEscala(ano,mes,funcionarios,{});
+				renderEscala();
+			}
+
+			function toggleEsc(k,d){
+				const ano = Number(document.getElementById("escAno").value);
+				const mes = Number(document.getElementById("escMes").value);
+				const arr = escDados[funcionarios[k]];
+				const f = feriadosDoAno(ano).find(x => x.data === dataStrDia(ano,mes,d));
+				if(f && arr[d-1] !== "F"){
+					alert(`Dia ${pad2(d)} é feriado (${f.nome}). Folga não pode cair em feriado.`);
+					return;
+				}
+				arr[d-1] = arr[d-1] === "F" ? "T" : "F";
+				renderEscala();
+			}
+
+			function renderEscala(){
+				const ano = Number(document.getElementById("escAno").value);
+				const mes = Number(document.getElementById("escMes").value);
+				const total = new Date(ano,mes+1,0).getDate();
+				const semanas = semanasEsc(ano,mes);
+				const info = document.getElementById("escInfo"), t = document.getElementById("escTabela");
+				if(!semanas.length){
+					info.innerText = "Esta competência é anterior a 16/12/2026: jornada antiga, sem escala.";
+					t.innerHTML = ""; return;
+				}
+				info.innerText = "Clique na célula para alternar T (trabalho) / F (folga). Semanas de segunda a domingo; 2 folgas por semana completa (parcial: 5+ dias = 2, 3–4 dias = 1). Dias antes de 16/12/2026 não entram. Clique em Salvar para valer no ponto.";
+				let h = `<thead><tr><th>Funcionário</th>`;
+				const ferAno = feriadosDoAno(ano);
+				for(let d=1; d<=total; d++){
+					const ehF = ferAno.some(f => f.data === dataStrDia(ano,mes,d));
+					h += `<th${ehF ? ' style="color:#facc15" title="Feriado"' : ''}>${d}<br>${diasSemana[new Date(ano,mes,d).getDay()]}</th>`;
+				}
+				h += `<th>Folgas/semana</th><th>Dom. folga</th></tr></thead><tbody>`;
+				funcionarios.forEach((n,k)=>{
+					const arr = escDados[n]; if(!arr) return;
+					h += `<tr><td style="text-align:left;padding:4px 8px;white-space:nowrap">${n}</td>`;
+					for(let d=1; d<=total; d++){
+						const c = arr[d-1];
+						if(c === "-") h += `<td class="neu">—</td>`;
+						else h += `<td><button style="min-width:28px;padding:4px;background:${c==="F"?"var(--success)":"#020617"};border:1px solid var(--border)" onclick="toggleEsc(${k},${d})">${c}</button></td>`;
+					}
+					h += `<td style="white-space:nowrap">` + semanas.map(ds=>{
+						const f = ds.filter(d=>arr[d-1]==="F").length, e = esperadoFolgas(ds.length);
+						return `<span class="${f===e?"pos":"neg"}">${f}/${e}</span>`;
+					}).join(" · ") + `</td>` + colDomingo(arr,semanas,ano,mes) + `</tr>`;
+				});
+				t.innerHTML = h + `</tbody>`;
+			}
+
+			async function salvarEscala(){
+				const ano = Number(document.getElementById("escAno").value);
+				const mes = Number(document.getElementById("escMes").value);
+				const dados = {};
+				Object.keys(escDados).forEach(n => dados[n] = escDados[n].join(""));
+				await setDoc(doc(db,"escalas",`${ano}_${mes}`),{
+					mes: String(mes), ano: String(ano), dados, atualizado: Date.now()
+				});
+				alert("✅ Escala salva!");
+				await atualizarTabela();
+			}
+			function exportarEscalaPDF(){
+				const ano = Number(document.getElementById("escAno").value);
+				const mes = Number(document.getElementById("escMes").value);
+				const dias = semanasEsc(ano,mes).flat();
+				const nomes = funcionarios.filter(n => escDados[n]);
+
+				if(!dias.length || !nomes.length){
+					alert("Não há escala para imprimir neste mês.");
+					return;
+				}
+
+				const { jsPDF } = window.jspdf;
+				const pdf = new jsPDF("l","mm","a4");     // paisagem
+				const W = 297, H = 210, M = 10;
+				const fer = feriadosDoAno(ano);
+				const meses = ["JANEIRO","FEVEREIRO","MARÇO","ABRIL","MAIO","JUNHO",
+							"JULHO","AGOSTO","SETEMBRO","OUTUBRO","NOVEMBRO","DEZEMBRO"];
+
+				/* ===== TÍTULO ===== */
+				pdf.setFont("helvetica","bold");
+				pdf.setFontSize(22);
+				pdf.text(`ESCALA DE TRABALHO - ${meses[mes]} / ${ano}`, W/2, 16, {align:"center"});
+
+				pdf.setFont("helvetica","normal");
+				pdf.setFontSize(11);
+				pdf.text(
+					`Período: ${pad2(dias[0])}/${pad2(mes+1)} a ${pad2(dias[dias.length-1])}/${pad2(mes+1)}   |   Jornada de 42h semanais (8h24 por dia trabalhado)   |   2 folgas por semana`,
+					W/2, 23, {align:"center"}
+				);
+				const feriadosMes = dias
+					.map(d => fer.find(f => f.data === dataStrDia(ano,mes,d)))
+					.filter(Boolean);
+				/* ===== MEDIDAS ===== */
+				const top = 29, headerH = 13, legendaH = 14 + feriadosMes.length * 5;
+				const avail = H - M - legendaH - top - headerH;
+				const rowH = Math.min(14, avail / nomes.length);
+				const fs = Math.max(5, Math.min(14, rowH));
+
+				pdf.setFont("helvetica","bold");
+				pdf.setFontSize(fs);
+				let maxNome = 0;
+				nomes.forEach(n => { maxNome = Math.max(maxNome, pdf.getTextWidth(n)); });
+				const nameW = Math.min(70, Math.max(35, maxNome + 6));
+
+				const dayW = Math.min(16, (W - 2*M - nameW) / dias.length);
+				const tableW = nameW + dayW * dias.length;
+				const x0 = (W - tableW) / 2;
+
+				pdf.setDrawColor(90);
+				pdf.setLineWidth(0.2);
+
+				/* ===== CABEÇALHO ===== */
+				pdf.setFillColor(235);
+				pdf.rect(x0, top, nameW, headerH, "FD");
+				pdf.setTextColor(0);
+				pdf.setFontSize(11);
+				pdf.text("Funcionário", x0 + 3, top + headerH/2 + 1.5);
+
+				dias.forEach((d,i)=>{
+					const x = x0 + nameW + i*dayW;
+					const dow = new Date(ano,mes,d).getDay();
+					const ehFer = fer.some(f => f.data === dataStrDia(ano,mes,d));
+
+					if(ehFer){ pdf.setFillColor(170); pdf.setTextColor(0); }
+					else { pdf.setFillColor(235); pdf.setTextColor(0); }
+
+					pdf.rect(x, top, dayW, headerH, "FD");
+					pdf.setFont("helvetica","normal");
+					pdf.setFontSize(8);
+					pdf.text(diasSemana[dow], x + dayW/2, top + 4.5, {align:"center"});
+					pdf.setFont("helvetica","bold");
+					pdf.setFontSize(12);
+					pdf.text(String(d), x + dayW/2, top + 10.5, {align:"center"});
+				});
+
+				/* ===== LINHAS ===== */
+				nomes.forEach((nome,r)=>{
+					const y = top + headerH + r*rowH;
+					const arr = escDados[nome];
+
+					pdf.setFillColor(r % 2 ? 242 : 255);
+					pdf.rect(x0, y, nameW, rowH, "FD");
+
+					pdf.setTextColor(0);
+					pdf.setFont("helvetica","bold");
+					pdf.setFontSize(fs);
+					pdf.text(nome, x0 + 3, y + rowH/2 + fs*0.14);
+
+					dias.forEach((d,i)=>{
+						const x = x0 + nameW + i*dayW;
+						const folga = arr[d-1] === "F";
+
+						if(folga) pdf.setFillColor(70);
+						else pdf.setFillColor(r % 2 ? 242 : 255);
+
+						pdf.rect(x, y, dayW, rowH, "FD");
+
+						if(folga){
+							pdf.setTextColor(255);
+							pdf.setFont("helvetica","bold");
+							pdf.setFontSize(fs);
+							pdf.text("F", x + dayW/2, y + rowH/2 + fs*0.14, {align:"center"});
+						}
+					});
+				});
+
+				/* ===== LINHA GROSSA ENTRE SEMANAS (depois do domingo) ===== */
+				const yFim = top + headerH + nomes.length*rowH;
+				pdf.setDrawColor(0);
+				pdf.setLineWidth(0.8);
+				dias.forEach((d,i)=>{
+					if(new Date(ano,mes,d).getDay() === 0 && i < dias.length-1){
+						const x = x0 + nameW + (i+1)*dayW;
+						pdf.line(x, top, x, yFim);
+					}
+				});
+				pdf.setLineWidth(0.5);
+				pdf.rect(x0, top, tableW, yFim - top);
+
+				/* ===== LEGENDA ===== */
+				const yl = yFim + 8;
+				pdf.setFontSize(10);
+				pdf.setFont("helvetica","normal");
+				pdf.setTextColor(0);
+				pdf.setLineWidth(0.2);
+				pdf.setDrawColor(90);
+
+				pdf.setFillColor(70);  pdf.rect(x0, yl-3.5, 6, 5, "FD");
+				pdf.text("F = Folga", x0 + 8, yl);
+
+				pdf.setFillColor(255,255,255); pdf.rect(x0 + 40, yl-3.5, 6, 5, "FD");
+				pdf.text("Branco = Trabalho", x0 + 48, yl);
+
+				pdf.setFillColor(170);  pdf.rect(x0 + 100, yl-3.5, 6, 5, "FD");
+				pdf.text("Feriado", x0 + 108, yl);
+				pdf.setFontSize(9);
+				feriadosMes.forEach((f,i)=>{
+					const d = Number(f.data.slice(8,10));
+					const dow = diasSemana[new Date(ano,mes,d).getDay()];
+					pdf.text(`${pad2(d)}/${pad2(mes+1)} (${dow}) - ${f.nome}`, x0 + 100, yl + 6 + i*5);
+				});
+				pdf.save(`Escala_${pad2(mes+1)}_${ano}.pdf`);
+			}
 			/* ========= TOLERÂNCIA CLT (Art. 58, §1º) ========= */
 			const TOLERANCIA_DIA = 10; // minutos
 
@@ -513,17 +1052,17 @@
 				];
 			}
 			
-			function feriadosDoAnoSelecionado() {
-				const ano = Number(anoSel.value);
-			
+			function feriadosDoAno(ano){
 				const automaticos = feriadosAutomaticos(ano);
-			
 				const manuais = feriadosManuais.filter(f =>
 					f.data.startsWith(ano + "-") &&
 					!automaticos.some(a => a.data === f.data)
 				);
-			
 				return [...automaticos, ...manuais];
+			}
+
+			function feriadosDoAnoSelecionado() {
+				return feriadosDoAno(Number(anoSel.value));
 			}
 			
 			function zeraTotais(){
@@ -540,34 +1079,46 @@
 			
 			    const base = salarioBase + insalubridade;
 			
-			    const valorHora = base / 220;
-			
-			    // pega horas
-			    let h50 = toMin(t50.innerText) / 60;
-			    let h100 = toMin(t100.innerText) / 60;
-			
-				// valores
-				let valor50 = round2(h50 * valorHora * 1.5);
-				let valor100 = round2(h100 * valorHora * 2);
-				
-				// DSR separado
-				let {dsr50, dsr100} = calcularDSRSeparado(
-				    toMin(t50.innerText),
-				    toMin(t100.innerText)
-				);
-				
-				let valorDSR50 = round2((dsr50/60) * valorHora * 1.5);
-				let valorDSR100 = round2((dsr100/60) * valorHora * 2);
-				
+				const {A,B} = coletarPeriodos();
+				const vhAntigo = base / 220; // até 15/12 (44h)
+				const vhNovo   = base / 210; // a partir de 16/12 (42h)
+				const dsrN = dsrPeriodoNovo(B);
+
+				// período antigo: igual ao que já era
+				let valor50  = (A.m50  / 60) * vhAntigo * 1.5;
+				let valor100 = (A.m100 / 60) * vhAntigo * 2;
+				let valorDSR50 = 0, valorDSR100 = 0;
+				if(A.uteis > 0){
+					valorDSR50  = ((A.m50  / A.uteis * A.desc) / 60) * vhAntigo * 1.5;
+					valorDSR100 = ((A.m100 / A.uteis * A.desc) / 60) * vhAntigo * 2;
+				}
+
+				// período novo: extras e DSR semana a semana (semana com falta perde o DSR)
+				valor50     += (B.m50 / 60) * vhNovo * 1.5;
+				valor100    += (B.m100 / 60) * vhNovo * 2;
+				valorDSR50  += (dsrN.dsr50  / 60) * vhNovo * 1.5;
+				valorDSR100 += (dsrN.dsr100 / 60) * vhNovo * 2;
+				const dsrPerdidoValor = round2((dsrN.perdido50 / 60) * vhNovo * 1.5 + (dsrN.perdido100 / 60) * vhNovo * 2);
+
+				// faltas injustificadas (a partir de 16/12): dia proporcional + 1 DSR por semana com falta
+				const valorDia     = base / 30;
+				const descFalta    = round2((B.faltaMin / CARGA_NOVA) * valorDia);
+				const descDSRFalta = round2(B.dsrPerdidos * valorDia);
+
+				valor50 = round2(valor50);       valor100 = round2(valor100);
+				valorDSR50 = round2(valorDSR50); valorDSR100 = round2(valorDSR100);
+
 				let totalGrat = gratificacoes.reduce((s,g)=>s+g.valor,0);
 				let totalProventos = round2(
-				    salarioBase +
-				    insalubridade +
-				    valor50 +
-				    valor100 +
-				    valorDSR50 +
-				    valorDSR100 +
-				    totalGrat
+					salarioBase +
+					insalubridade +
+					valor50 +
+					valor100 +
+					valorDSR50 +
+					valorDSR100 +
+					totalGrat -
+					descFalta -
+					descDSRFalta
 				);
 				// ================= INSS =================
 				let salario = totalProventos;
@@ -656,7 +1207,13 @@
 				    valorDSR50,
 				    valorDSR100,
 					totalGrat,
-				    totalProventos,
+					descFalta,
+					descDSRFalta,
+					dsrPerdidoValor,
+					diasFalta: B.faltaDias,
+					faltaMin: B.faltaMin,
+					semanasPerdidas: B.semanas.filter(w => w.falta),
+					totalProventos,
 				    inss,
 				    irrf, 
 				    salarioLiquido
@@ -666,6 +1223,12 @@
 			function renderHolerite(){
 			
 				const h = calcularFinanceiro();
+				const linhasFalta = h.diasFalta > 0 ? `
+					<hr>
+					Faltas injustificadas (${h.diasFalta} dia(s), ${fmt(h.faltaMin)} não trabalhadas): - R$ ${h.descFalta.toFixed(2)}<br>
+					Perda do DSR (${h.semanasPerdidas.length} semana(s): ${h.semanasPerdidas.map(w => pad2(w.ini) + " a " + pad2(w.fim)).join(", ")}): - R$ ${h.descDSRFalta.toFixed(2)}<br>
+					<small style="color:#9ca3af">Reflexo de extras no DSR perdido nessas semanas (não pago): R$ ${h.dsrPerdidoValor.toFixed(2)}</small><br>
+				` : "";
 				let listaGratHTML = gratificacoes.map(g => 
 					`Gratificações (${g.desc}): R$ ${g.valor.toFixed(2)}`
 				).join("<br>");
@@ -679,7 +1242,9 @@
 					Hora Extra 100%: R$ ${h.valor100.toFixed(2)} <br><br>
 	
 					Repouso Remunerado Sobe Horas Extras: R$ ${(h.valorDSR50 + h.valorDSR100).toFixed(2)}<br>
-			
+
+					${linhasFalta}
+
 					<hr>
 					${listaGratHTML || "Gratificações: R$ 0.00"} <br><br>
 
@@ -754,7 +1319,14 @@
                         await deleteDoc(doc(db,"pontos", id));
                     }
                 }
-
+				const escSnap = await getDocs(collection(db,"escalas"));
+				for(const d of escSnap.docs){
+					const dados = d.data().dados || {};
+					if(dados[antigo] !== undefined){
+						dados[novo] = dados[antigo]; delete dados[antigo];
+						await setDoc(doc(db,"escalas",d.id),{...d.data(), dados});
+					}
+				}
                 // atualiza lista local
                 funcionarios = funcionarios.map(f => f === antigo ? novo : f);
                 await salvarFuncs();
@@ -770,7 +1342,59 @@
                 alert("Funcionário atualizado com sucesso!");
             }
 
+            /* ========= ARQUIVAR FUNCIONÁRIO ========= */
+            async function carregarArquivados(){
+                const snap = await getDoc(doc(db,"config","arquivados"));
+                arquivados = snap.exists() ? (snap.data().lista || []) : [];
+                renderArquivados();
+            }
+            async function salvarArquivados(){
+                await setDoc(doc(db,"config","arquivados"),{ lista: arquivados });
+            }
+            function renderArquivados(){
+                document.getElementById("selArquivados").innerHTML =
+                    arquivados.map(n => `<option>${n}</option>`).join("");
+                document.getElementById("boxArquivados").style.display =
+                    arquivados.length ? "inline" : "none";
+            }
 
+            async function arquivarFuncionario(){
+                const f = funcSel.value;
+                if(!f) return;
+
+                if(!confirm(`Arquivar "${f}"?\n\nEle sai da lista e das escalas, mas os pontos antigos ficam guardados. Dá para restaurar depois.`)) return;
+
+                funcionarios = funcionarios.filter(x => x !== f);
+                if(!arquivados.includes(f)) arquivados.push(f);
+
+                await salvarFuncs();
+                await salvarArquivados();
+                await carregarFuncs();
+                renderArquivados();
+
+                if(unsubGrat) unsubGrat();
+                tabela.innerHTML = "";
+                tabelaBox.style.display = "none";
+                document.getElementById("observacao").value = "";
+                document.getElementById("holerite").innerHTML = "";
+
+                alert("📦 Funcionário arquivado!");
+            }
+
+            async function restaurarFuncionario(){
+                const n = document.getElementById("selArquivados").value;
+                if(!n) return;
+
+                arquivados = arquivados.filter(x => x !== n);
+                if(!funcionarios.includes(n)) funcionarios.push(n);
+
+                await salvarFuncs();
+                await salvarArquivados();
+                await carregarFuncs();
+                renderArquivados();
+
+                alert("✅ Funcionário restaurado!");
+            }
             async function remFuncionario(){
                 let f = funcSel.value;
                 if(!f) return;
@@ -824,12 +1448,14 @@
 					document.getElementById("observacao").value="";
 					return;
 				}
-
+				await carregarEscalaMes();
+				
 				gerarTabela();
 				await carregar();
 				await carregarObservacao();
 				ouvirGratificacao();
 				marcarFeriados();
+				aplicarEscalaStatus();
 				soma();
 			}
 			
@@ -843,7 +1469,7 @@
 			/* FERIADOS */
             let funcionarios = [];
             let feriadosManuais = [];
-			
+			let arquivados = [];
 			async function salvarFeriados(){
 				await setDoc(doc(db,"config","feriados"),{
 					lista: feriadosManuais
@@ -957,7 +1583,10 @@
 				<input type="text" placeholder="Justificativa" oninput="salvar()">
 			</td>
 			`;
-			
+			if(escalaAtual && dataStrDia(Number(anoSel.value),Number(mesSel.value),d) >= DATA_NOVA_JORNADA && escalaAtual[d-1] === "F"){
+			    tr.classList.add("escF");
+			    tr.children[0].title = "Folga da escala";
+			}
 			
 			tabela.appendChild(tr);
 			}
@@ -1008,12 +1637,12 @@
 			    return (v > 0 ? "+" : "-") + fmt(Math.abs(v));
 			}
 
-			function preencherInfo(tr, mad, reg, carga, tolerou, forcarDif){
+			function preencherInfo(tr, mad, reg, carga, tolerou){
 			    tr.querySelector(".i-mad").innerText = fmt(mad);
 			    tr.querySelector(".i-reg").innerText = fmt(reg);
-			
+
 			    const difEl = tr.querySelector(".i-dif");
-			    if(!carga || (reg === 0 && !forcarDif)){
+			    if(!carga || reg === 0){
 			        difEl.innerText = "—";
 			        difEl.className = "i-dif neu";
 			    }else{
@@ -1021,7 +1650,7 @@
 			        difEl.innerText = fmtSinal(dif);
 			        difEl.className = "i-dif " + (dif > 0 ? "pos" : dif < 0 ? "neg" : "neu");
 			    }
-			
+
 			    tr.querySelector(".i-tol").innerHTML = tolerou
 			        ? `<span class="tag on">aplicada</span>`
 			        : `<span class="tag off">—</span>`;
@@ -1035,7 +1664,15 @@
 			
 			
 			// APLICA cores conforme status
-			if(status === "Folga"){
+			//if(status === "Folga"){
+			//	tr.classList.add("folga");
+			//	zera(tr); 
+            //    clearTimeout(timerSalvar);
+            //    timerSalvar = setTimeout(salvar, 400);
+			//	soma(); 
+			//	return;
+			//}
+			if(status === "Folga" && !diaNovaJornada(tr)){
 				tr.classList.add("folga");
 				zera(tr); 
                 clearTimeout(timerSalvar);
@@ -1043,16 +1680,33 @@
 				soma(); 
 				return;
 			}
-			
+			if(status === "Falta" && !diaNovaJornada(tr)){
+				tr.classList.add("falta");
+				zera(tr);
+                clearTimeout(timerSalvar);
+                timerSalvar = setTimeout(salvar, 400);
+				soma(); 
+				return;
+			}
 			if(status === "Atestado"){
 				tr.classList.add("atestado");
 				// continua cálculo normal, não zera
 			}
 			
-			if(status === "Falta"){
-			    tr.classList.add("falta");
+			//if(status === "Folga" || status === "Falta"){
+			//	zera(tr);
+            //    clearTimeout(timerSalvar);
+            //    timerSalvar = setTimeout(salvar, 400);
+			//	soma();
+			//	return;
+			//}
+			if((status === "Falta" || status === "Folga") && !diaNovaJornada(tr)){
+				zera(tr);
+                clearTimeout(timerSalvar);
+                timerSalvar = setTimeout(salvar, 400);
+				soma();
+				return;
 			}
-
             if(status === "Feriado"){
                 tr.classList.add("feriado");
             }
@@ -1094,28 +1748,7 @@
 			    String(dia).padStart(2, "0");
 			
 			let dow = new Date(ano, mes, dia).getDay();
-			if (status === "Falta") {
-			    let carga = 0;
-			    if (dow >= 1 && dow <= 5) carga = 480;   // SEG a SEX → 8h
-			    if (dow === 6) carga = 240;              // SÁBADO → 4h
-			
-			    // horas dentro do expediente → horas normais (sem tolerância)
-			    const normalF = Math.min(regular, carga);
-			    // madrugada (e eventual excesso) → 50%
-			    const e50F = Math.max(0, regular - carga) + madrugada;
-			
-			    tr.querySelector(".tot").innerText  = fmt(normalF);
-			    tr.querySelector(".e50").innerText  = fmt(e50F);
-			    tr.querySelector(".e100").innerText = "00:00";
-			
-			    // Dif. jornada = só o expediente - carga (madrugada fica de fora)
-			    preencherInfo(tr, madrugada, regular, carga, false, true);
-			
-			    clearTimeout(timerSalvar);
-			    timerSalvar = setTimeout(salvar, 400);
-			    soma();
-			    return;
-			}
+			if (dataStr >= DATA_NOVA_JORNADA) { calcNova(tr,status,dataStr,dow,madrugada,regular); return; }
 			if (status === "Atestado") {
 				let carga = 0;
 			
@@ -1164,20 +1797,20 @@
 			
 			// SÁBADO (07h às 11h = 4h) → madrugada sempre 50%; expediente até 4h normal, resto 50%
 			else if (dow === 6) {
-			    cargaInfo = 240;
-			    tolerou = regular > 0 && regular !== 240 && Math.abs(regular - 240) <= TOLERANCIA_DIA;
-			    const regularAj = aplicarTolerancia(regular, 240);
-			    normal = Math.min(regularAj, 240);
-			    e50 = Math.max(0, regularAj - 240) + madrugada;
+				cargaInfo = 240;
+				tolerou = regular > 0 && regular !== 240 && Math.abs(regular - 240) <= TOLERANCIA_DIA;
+				const regularAj = aplicarTolerancia(regular, 240);
+				normal = Math.min(regularAj, 240);
+				e50 = Math.max(0, regularAj - 240) + madrugada;
 			}
-			
+
 			// SEGUNDA a SEXTA → madrugada sempre 50%; expediente até 8h normal, resto 50%
 			else {
-			    cargaInfo = 480;
-			    tolerou = regular > 0 && regular !== 480 && Math.abs(regular - 480) <= TOLERANCIA_DIA;
-			    const regularAj = aplicarTolerancia(regular, 480);
-			    normal = Math.min(regularAj, 480);
-			    e50 = Math.max(0, regularAj - 480) + madrugada;
+				cargaInfo = 480;
+				tolerou = regular > 0 && regular !== 480 && Math.abs(regular - 480) <= TOLERANCIA_DIA;
+				const regularAj = aplicarTolerancia(regular, 480);
+				normal = Math.min(regularAj, 480);
+				e50 = Math.max(0, regularAj - 480) + madrugada;
 			}
 			
 			tr.querySelector(".tot").innerText = fmt(normal);
@@ -1201,40 +1834,15 @@
 					   String(m % 60).padStart(2,"0");
 			}
 
-			function calcularDSRSeparado(min50, min100){
-			    const ano = Number(anoSel.value);
-			    const mes = Number(mesSel.value);
-			
-			    let diasUteis = 0;
-			    let diasDescanso = 0;
-			
-			    let totalDias = new Date(ano, mes + 1, 0).getDate();
-			
-			    for(let d=1; d<=totalDias; d++){
-			        let data = new Date(ano, mes, d);
-			        let dow = data.getDay();
-			
-			        let dataStr =
-			            ano + "-" +
-			            String(mes + 1).padStart(2,"0") + "-" +
-			            String(d).padStart(2,"0");
-			
-			        let isFeriado = feriadosDoAnoSelecionado()
-			            .some(f => f.data === dataStr);
-			
-			        if(dow === 0 || isFeriado){
-			            diasDescanso++;
-			        }else{
-			            diasUteis++;
-			        }
-			    }
-			
-			    if(diasUteis === 0) return {dsr50:0, dsr100:0};
-			
-			    return {
-			        dsr50: (min50 / diasUteis) * diasDescanso,
-			        dsr100: (min100 / diasUteis) * diasDescanso
-			    };
+			function calcularDSRSeparado(){
+				const {A,B} = coletarPeriodos();
+				let dsr50 = 0, dsr100 = 0;
+				if(A.uteis > 0){
+					dsr50  += A.m50  / A.uteis * A.desc;
+					dsr100 += A.m100 / A.uteis * A.desc;
+				}
+				const n = dsrPeriodoNovo(B);
+				return {dsr50: dsr50 + n.dsr50, dsr100: dsr100 + n.dsr100};
 			}
 			
 			/* TOTAIS */
@@ -1419,6 +2027,7 @@
                 if(ferSnap.exists()){
                     backup.feriados = ferSnap.data().lista || [];
                 }
+				backup.arquivados = arquivados;
 
                 // TODOS OS REGISTROS DE PONTO
                 const pontosSnap = await getDocs(collection(db,"pontos"));
@@ -1592,7 +2201,9 @@
                 await setDoc(doc(db,"config","funcionarios"),{
                     lista: funcionarios
                 });
-
+                if(Array.isArray(backup.arquivados)){
+                    await setDoc(doc(db,"config","arquivados"),{ lista: backup.arquivados });
+                }
                 await setDoc(doc(db,"config","feriados"),{
                     lista: feriados.map(f => ({
                         data: f.data || f,
@@ -1869,6 +2480,7 @@
             async function iniciarSistema(){
 				await carregarFeriados();
 				await carregarFuncs();
+				await carregarArquivados();
 				listarFeriados();
 				marcarFeriados();
 
