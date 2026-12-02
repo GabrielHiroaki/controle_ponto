@@ -793,8 +793,8 @@
 					.map(d => fer.find(f => f.data === dataStrDia(ano,mes,d)))
 					.filter(Boolean);
 			
-				/* ===== BLOCOS: mês com mais de 30 dias é dividido em 2 faixas ===== */
-				const LIMITE_UM_BLOCO = 28;   // para dividir também meses de 30 dias, use 28
+				/* ===== BLOCOS ===== */
+				const LIMITE_UM_BLOCO = 27;  
 				const meio = Math.ceil(dias.length / 2);
 				const blocos = dias.length > LIMITE_UM_BLOCO
 					? [dias.slice(0, meio), dias.slice(meio)]
