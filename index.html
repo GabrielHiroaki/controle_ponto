@@ -588,7 +588,7 @@
 			function colDomingo(arr,semanas,ano,mes){
 				const doms = semanas.flat().filter(d => new Date(ano,mes,d).getDay() === 0);
 				const f = doms.filter(d => arr[d-1] === "F").length;
-				const cls = doms.length === 0 ? "neu" : (f === 1 ? "pos" : "neg");
+				const cls = doms.length === 0 ? "neu" : "pos";
 				return `<td class="${cls}" style="white-space:nowrap;font-weight:600">${f}/${doms.length}</td>`;
 			}
 			/* folgas esperadas num pedaço de semana (domingo é folga fixa) */
