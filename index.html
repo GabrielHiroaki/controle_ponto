@@ -335,8 +335,7 @@
 			Ano: <select id="escAno"></select>
 			<button onclick="gerarEscalaTodos()">⚙️ Gerar escala</button>
 			<button class="success" onclick="salvarEscala()">💾 Salvar</button>
-			<button onclick="exportarEscalaPDF()">📄 PDF (A4)</button>
-			<button onclick="exportarEscalaPDF(true)">📄 PDF (ESCALA RAÇÃO)</button>
+			<button onclick="exportarEscalaPDF()">📄 PDF (ESCALA/RAÇÃO)</button>
 			<button class="danger" onclick="fecharEscalas()">Fechar</button>
 			<div id="escInfo" style="margin:10px 0;font-size:13px;color:var(--muted)"></div>
 			<div style="overflow-x:auto"><table id="escTabela"></table></div>
@@ -768,7 +767,7 @@
 				alert("✅ Escala salva!");
 				await atualizarTabela();
 			}
-			function exportarEscalaPDF(comRacao){
+			function exportarEscalaPDF(comRacao = true){
 				const ano = Number(document.getElementById("escAno").value);
 				const mes = Number(document.getElementById("escMes").value);
 				const dias = semanasEsc(ano,mes).flat();
@@ -982,7 +981,7 @@
 					pdf.text(`${pad2(d)}/${pad2(mes+1)} (${dow}) - ${f.nome}`, x0 + 100, yl + 6 + i*5);
 				});
 			
-				pdf.save(`${comRacao ? "Escala_Racao" : "Escala"}_${pad2(mes+1)}_${ano}.pdf`);
+				pdf.save(`Escala_${pad2(mes+1)}_${ano}.pdf`);
 			}
 			/* ========= TOLERÂNCIA CLT (Art. 58, §1º) ========= */
 			const TOLERANCIA_DIA = 10; // minutos
