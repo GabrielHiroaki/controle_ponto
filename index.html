@@ -336,6 +336,7 @@
 			<button onclick="gerarEscalaTodos()">⚙️ Gerar escala</button>
 			<button class="success" onclick="salvarEscala()">💾 Salvar</button>
 			<button onclick="exportarEscalaPDF()">📄 PDF (A4)</button>
+			<button onclick="exportarEscalaPDF(true)">📄 PDF (ESCALA RAÇÃO)</button>
 			<button class="danger" onclick="fecharEscalas()">Fechar</button>
 			<div id="escInfo" style="margin:10px 0;font-size:13px;color:var(--muted)"></div>
 			<div style="overflow-x:auto"><table id="escTabela"></table></div>
@@ -387,7 +388,7 @@
 			/* ========= NOVA JORNADA 42h (a partir de 16/12/2026) ========= */
 			const DATA_NOVA_JORNADA = "2026-12-16";
 			const CARGA_NOVA = 504; // 42h / 5 dias = 8h24
-			const DOMINGO_MAX_SEQ = 99; // 99 = exatamente 1 domingo de folga no mês. Use 2 ou 3 para também respeitar "a cada 3/4 semanas"
+			//const DOMINGO_MAX_SEQ = 99; // 99 = exatamente 1 domingo de folga no mês. Use 2 ou 3 para também respeitar "a cada 3/4 semanas"
 			let escalaAtual = null; // escala do funcionário selecionado ("TTFFT...")
 			let escDados = {};      // modal: { nome: ["T","F",...,"-"] }
 
@@ -591,72 +592,79 @@
 				const cls = doms.length === 0 ? "neu" : (f === 1 ? "pos" : "neg");
 				return `<td class="${cls}" style="white-space:nowrap;font-weight:600">${f}/${doms.length}</td>`;
 			}
-
+			/* folgas esperadas num pedaço de semana (domingo é folga fixa) */
+			function esperadoFrag(ds,ano,mes){
+				const e = esperadoFolgas(ds.length);
+				const temDom = ds.some(d => new Date(ano,mes,d).getDay() === 0);
+				return temDom ? Math.max(e,1) : Math.min(e,1);
+			}
+			
+			/* ESCALA RAÇÃO: 2 funcionários por domingo, em revezamento (continua entre os meses) */
+			function escalaRacao(ano,mes,nomes){
+				const total = new Date(ano,mes+1,0).getDate();
+				const base = Date.UTC(2026,11,20);                 // domingo 20/12/2026 = semana 0
+				const n = nomes.length;
+				const res = [];
+				if(!n) return res;
+				for(let d=1; d<=total; d++){
+					if(new Date(ano,mes,d).getDay() !== 0) continue;
+					if(dataStrDia(ano,mes,d) < DATA_NOVA_JORNADA) continue;
+					const s = Math.round((Date.UTC(ano,mes,d) - base) / (7*86400000));
+					const idx = [...new Set([2*s, 2*s+1].map(i => ((i % n) + n) % n))];
+					res.push({dia:d, nomes: idx.map(i => nomes[i])});
+				}
+				return res;
+			}
 			function gerarEscala(ano,mes,nomes,fixos){
 				const total = new Date(ano,mes+1,0).getDate();
 				const semanas = semanasEsc(ano,mes);
 				const datasFer = feriadosDoAno(ano).map(f => f.data);
 				const ehFer = d => datasFer.includes(dataStrDia(ano,mes,d));
 				const ehDom = d => new Date(ano,mes,d).getDay() === 0;
-
-				// domingos que podem virar folga: semanas com folga a distribuir e que NÃO sejam feriado
-				const domElegiveis = semanas
-					.filter(ds => esperadoFolgas(ds.length) > 0)
-					.map(ds => ds.find(d => ehDom(d) && !ehFer(d)))
-					.filter(Boolean);
-
+			
+				// folgas já existentes (de quem tem escala salva), só fora do domingo, para equilibrar os dias
 				const cont = {};
 				Object.values(fixos || {}).forEach(arr => arr.forEach((c,i)=>{
-					if(c === "F") cont[i+1] = (cont[i+1] || 0) + 1;
+					if(c === "F" && !ehDom(i+1)) cont[i+1] = (cont[i+1] || 0) + 1;
 				}));
+			
 				const out = {};
-
 				nomes.forEach((nome,k)=>{
 					const arr = Array.from({length:total},(_,i)=>
 						dataStrDia(ano,mes,i+1) >= DATA_NOVA_JORNADA ? "T" : "-");
-
-					// único domingo de folga deste funcionário (rodízio entre os funcionários)
-					const alvo = domElegiveis.length ? domElegiveis[k % domElegiveis.length] : null;
-					let domTrabSeq = 0;
-
+			
+					// 1) TODOS os domingos são folga (inclusive se for feriado)
+					semanas.forEach(ds => ds.forEach(d => { if(ehDom(d)) arr[d-1] = "F"; }));
+			
+					// 2) a outra folga: de segunda a sábado, sem feriado, sem repetir o dia entre funcionários
 					semanas.forEach((ds,w)=>{
-						const dispo = ds.filter(d => !ehFer(d));                 // folga nunca cai em feriado
-						const need = Math.min(esperadoFolgas(ds.length), dispo.length);
-						if(!need) return;
+						const temDom = ds.some(ehDom);
+						const e = esperadoFolgas(ds.length);
+						const outras = temDom ? Math.max(0, e-1) : Math.min(e,1);
+						if(!outras) return;
+			
+						const dispo = ds.filter(d => !ehDom(d) && !ehFer(d));
+						if(!dispo.length) return;
 						const n = dispo.length;
 						const fimSemana = ds[ds.length-1];
-						const dom = ds.find(ehDom);
-						const forcaDom  = !!dom && !ehFer(dom) && (dom === alvo || domTrabSeq >= DOMINGO_MAX_SEQ);
-						const proibeDom = !!dom && !forcaDom;                    // os outros domingos não viram folga
-
-						const opcoes = [];
-						if(need === 1){
-							dispo.forEach((d,i)=>opcoes.push({dias:[d], i, gap:0}));
-						}else{
-							for(let i=0; i<n; i++)
-								for(let j=i+1; j<n; j++)
-									opcoes.push({dias:[dispo[i],dispo[j]], i, gap:dispo[j]-dispo[i]-1});
-						}
-
+			
 						let melhor = null, melhorScore = Infinity;
-						opcoes.forEach(op=>{
-							op.dias.forEach(d => arr[d-1] = "F");
+						dispo.forEach((d,i)=>{
+							arr[d-1] = "F";
 							const {mf,mt} = sequenciaMax(arr, fimSemana);
-							op.dias.forEach(d => arr[d-1] = "T");
-
-							const temDom = !!dom && op.dias.includes(dom);
-							const penal = Math.max(0, mf-2)*10000 + Math.max(0, mt-5)*5000;
-							const semDom = (forcaDom && !temDom) ? 20000 : 0;
-							const domProib = (proibeDom && temDom) ? 30000 : 0;
-							const balanco = op.dias.reduce((s,d)=>s+(cont[d]||0),0)*100;
-							const rodizio = (((op.i-(k+w))%n)+n)%n;
-							const score = penal + semDom + domProib + balanco + rodizio + op.gap;
-							if(score < melhorScore){ melhorScore = score; melhor = op; }
+							arr[d-1] = "T";
+			
+							const penal = Math.max(0, mf-2)*10000 + Math.max(0, mt-6)*5000;
+							const balanco = (cont[d] || 0) * 100;
+							const rodizio = (((i-(k+w))%n)+n)%n;
+							const score = penal + balanco + rodizio;
+							if(score < melhorScore){ melhorScore = score; melhor = d; }
 						});
-
-						melhor.dias.forEach(d=>{ arr[d-1] = "F"; cont[d] = (cont[d]||0) + 1; });
-						if(dom) domTrabSeq = melhor.dias.includes(dom) ? 0 : domTrabSeq + 1;
+			
+						arr[melhor-1] = "F";
+						cont[melhor] = (cont[melhor] || 0) + 1;
 					});
+			
 					out[nome] = arr;
 				});
 				return out;
@@ -705,8 +713,9 @@
 				const ano = Number(document.getElementById("escAno").value);
 				const mes = Number(document.getElementById("escMes").value);
 				const arr = escDados[funcionarios[k]];
+				const ehDomingo = new Date(ano,mes,d).getDay() === 0;
 				const f = feriadosDoAno(ano).find(x => x.data === dataStrDia(ano,mes,d));
-				if(f && arr[d-1] !== "F"){
+				if(f && !ehDomingo && arr[d-1] !== "F"){
 					alert(`Dia ${pad2(d)} é feriado (${f.nome}). Folga não pode cair em feriado.`);
 					return;
 				}
@@ -724,7 +733,7 @@
 					info.innerText = "Esta competência é anterior a 16/12/2026: jornada antiga, sem escala.";
 					t.innerHTML = ""; return;
 				}
-				info.innerText = "Clique na célula para alternar T (trabalho) / F (folga). Semanas de segunda a domingo; 2 folgas por semana completa (parcial: 5+ dias = 2, 3–4 dias = 1). Dias antes de 16/12/2026 não entram. Clique em Salvar para valer no ponto.";
+				info.innerText = "Clique na célula para alternar T (trabalho) / F (folga). Domingo é folga fixa de todos; a outra folga cai de segunda a sábado. Semanas de segunda a domingo. Dias antes de 16/12/2026 não entram. Clique em Salvar para valer no ponto.";
 				let h = `<thead><tr><th>Funcionário</th>`;
 				const ferAno = feriadosDoAno(ano);
 				for(let d=1; d<=total; d++){
@@ -741,7 +750,7 @@
 						else h += `<td><button style="min-width:28px;padding:4px;background:${c==="F"?"var(--success)":"#020617"};border:1px solid var(--border)" onclick="toggleEsc(${k},${d})">${c}</button></td>`;
 					}
 					h += `<td style="white-space:nowrap">` + semanas.map(ds=>{
-						const f = ds.filter(d=>arr[d-1]==="F").length, e = esperadoFolgas(ds.length);
+						const f = ds.filter(d=>arr[d-1]==="F").length, e = esperadoFrag(ds,ano,mes);
 						return `<span class="${f===e?"pos":"neg"}">${f}/${e}</span>`;
 					}).join(" · ") + `</td>` + colDomingo(arr,semanas,ano,mes) + `</tr>`;
 				});
@@ -759,7 +768,7 @@
 				alert("✅ Escala salva!");
 				await atualizarTabela();
 			}
-			function exportarEscalaPDF(){
+			function exportarEscalaPDF(comRacao){
 				const ano = Number(document.getElementById("escAno").value);
 				const mes = Number(document.getElementById("escMes").value);
 				const dias = semanasEsc(ano,mes).flat();
@@ -773,6 +782,7 @@
 				const { jsPDF } = window.jspdf;
 				const pdf = new jsPDF("l","mm","a4");     // paisagem
 				const W = 297, H = 210, M = 10;
+				const COR_FERIADO = 170;                  // cinza do feriado (cabeçalho, células e legenda)
 				const fer = feriadosDoAno(ano);
 				const meses = ["JANEIRO","FEVEREIRO","MARÇO","ABRIL","MAIO","JUNHO",
 							"JULHO","AGOSTO","SETEMBRO","OUTUBRO","NOVEMBRO","DEZEMBRO"];
@@ -793,8 +803,8 @@
 					.map(d => fer.find(f => f.data === dataStrDia(ano,mes,d)))
 					.filter(Boolean);
 			
-				/* ===== BLOCOS ===== */
-				const LIMITE_UM_BLOCO = 27;  
+				/* ===== BLOCOS: mês com mais dias que o limite é dividido em 2 faixas ===== */
+				const LIMITE_UM_BLOCO = 27;
 				const meio = Math.ceil(dias.length / 2);
 				const blocos = dias.length > LIMITE_UM_BLOCO
 					? [dias.slice(0, meio), dias.slice(meio)]
@@ -805,7 +815,8 @@
 				/* ===== MEDIDAS ===== */
 				const top = 29, headerH = 13, gap = 8;
 				const legendaH = 14 + feriadosMes.length * 5;
-				const avail = H - M - legendaH - top - headerH*nB - gap*(nB-1);
+				const racaoH = comRacao ? 36 : 0;
+				const avail = H - M - legendaH - top - headerH*nB - gap*(nB-1) - racaoH;
 				const rowH = Math.min(14, avail / (nomes.length * nB));
 				const fs = Math.max(5, Math.min(14, rowH));
 			
@@ -816,7 +827,8 @@
 				const nameW = Math.min(70, Math.max(35, maxNome + 6));
 			
 				const dayW = Math.min(16, (W - 2*M - nameW) / maxCols);
-				const x0 = (W - (nameW + dayW * maxCols)) / 2;
+				const tableTotalW = nameW + dayW * maxCols;
+				const x0 = (W - tableTotalW) / 2;
 				const pequeno = dayW < 8;
 			
 				/* ===== DESENHA UMA FAIXA ===== */
@@ -826,7 +838,6 @@
 					pdf.setDrawColor(90);
 					pdf.setLineWidth(0.2);
 			
-					/* cabeçalho */
 					pdf.setFillColor(235);
 					pdf.rect(x0, yTop, nameW, headerH, "FD");
 					pdf.setTextColor(0);
@@ -839,7 +850,7 @@
 						const dow = new Date(ano,mes,d).getDay();
 						const ehFer = fer.some(f => f.data === dataStrDia(ano,mes,d));
 			
-						if(ehFer){ pdf.setFillColor(170); pdf.setTextColor(0); }
+						if(ehFer){ pdf.setFillColor(COR_FERIADO); pdf.setTextColor(0); }
 						else { pdf.setFillColor(235); pdf.setTextColor(0); }
 			
 						pdf.rect(x, yTop, dayW, headerH, "FD");
@@ -851,7 +862,6 @@
 						pdf.text(String(d), x + dayW/2, yTop + 10.5, {align:"center"});
 					});
 			
-					/* linhas dos funcionários */
 					nomes.forEach((nome,r)=>{
 						const y = yTop + headerH + r*rowH;
 						const arr = escDados[nome];
@@ -867,8 +877,10 @@
 						diasB.forEach((d,i)=>{
 							const x = x0 + nameW + i*dayW;
 							const folga = arr[d-1] === "F";
+							const ehFerDia = fer.some(f => f.data === dataStrDia(ano,mes,d));
 			
 							if(folga) pdf.setFillColor(70);
+							else if(ehFerDia) pdf.setFillColor(COR_FERIADO);   // dia de trabalho no feriado: cinza do feriado
 							else pdf.setFillColor(r % 2 ? 242 : 255);
 			
 							pdf.rect(x, y, dayW, rowH, "FD");
@@ -882,7 +894,6 @@
 						});
 					});
 			
-					/* linha grossa entre semanas (depois do domingo) */
 					const yFim = yTop + headerH + nomes.length*rowH;
 					pdf.setDrawColor(0);
 					pdf.setLineWidth(0.8);
@@ -904,8 +915,51 @@
 					y = yFim + gap;
 				});
 			
+				/* ===== ESCALA RAÇÃO (embaixo da escala original) ===== */
+				let yAtual = yFim;
+				if(comRacao){
+					const lista = escalaRacao(ano,mes,nomes);
+					if(lista.length){
+						let yr = yFim + gap;
+						const cw = tableTotalW / lista.length;
+			
+						pdf.setTextColor(0);
+						pdf.setFont("helvetica","bold");
+						pdf.setFontSize(12);
+						pdf.text("ESCALA RAÇÃO - DOMINGOS", x0, yr + 4);
+						yr += 7;
+			
+						pdf.setDrawColor(90);
+						pdf.setLineWidth(0.2);
+						lista.forEach((it,i)=>{
+							const x = x0 + i*cw;
+							pdf.setFillColor(235);
+							pdf.rect(x, yr, cw, 8, "FD");
+							pdf.setFontSize(10);
+							pdf.text(`DOM ${pad2(it.dia)}/${pad2(mes+1)}`, x + cw/2, yr + 5.5, {align:"center"});
+						});
+						yr += 8;
+			
+						const hh = 14;
+						lista.forEach((it,i)=>{
+							const x = x0 + i*cw;
+							pdf.setFillColor(255);
+							pdf.rect(x, yr, cw, hh, "FD");
+							pdf.setFontSize(11);
+							it.nomes.forEach((n,j)=>{
+								pdf.text(n, x + cw/2, yr + 5.5 + j*5.5, {align:"center"});
+							});
+						});
+			
+						pdf.setDrawColor(0);
+						pdf.setLineWidth(0.5);
+						pdf.rect(x0, yr - 8, tableTotalW, 8 + hh);
+						yAtual = yr + hh;
+					}
+				}
+			
 				/* ===== LEGENDA ===== */
-				const yl = yFim + 8;
+				const yl = yAtual + 8;
 				pdf.setFontSize(10);
 				pdf.setFont("helvetica","normal");
 				pdf.setTextColor(0);
@@ -918,7 +972,7 @@
 				pdf.setFillColor(255,255,255); pdf.rect(x0 + 40, yl-3.5, 6, 5, "FD");
 				pdf.text("Branco = Trabalho", x0 + 48, yl);
 			
-				pdf.setFillColor(170);  pdf.rect(x0 + 100, yl-3.5, 6, 5, "FD");
+				pdf.setFillColor(COR_FERIADO);  pdf.rect(x0 + 100, yl-3.5, 6, 5, "FD");
 				pdf.text("Feriado", x0 + 108, yl);
 			
 				pdf.setFontSize(9);
@@ -928,7 +982,7 @@
 					pdf.text(`${pad2(d)}/${pad2(mes+1)} (${dow}) - ${f.nome}`, x0 + 100, yl + 6 + i*5);
 				});
 			
-				pdf.save(`Escala_${pad2(mes+1)}_${ano}.pdf`);
+				pdf.save(`${comRacao ? "Escala_Racao" : "Escala"}_${pad2(mes+1)}_${ano}.pdf`);
 			}
 			/* ========= TOLERÂNCIA CLT (Art. 58, §1º) ========= */
 			const TOLERANCIA_DIA = 10; // minutos
