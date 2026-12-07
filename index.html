@@ -339,6 +339,7 @@
 			<button class="danger" onclick="fecharEscalas()">Fechar</button>
 			<div id="escInfo" style="margin:10px 0;font-size:13px;color:var(--muted)"></div>
 			<div style="overflow-x:auto"><table id="escTabela"></table></div>
+			<div id="racaoBox" style="margin-top:20px"></div>
 		</div>
 		</div>
         <script type="module">
@@ -614,6 +615,57 @@
 				}
 				return res;
 			}
+			let racaoDados = {};   // { "20": ["Jean","Leonardo"], ... } só visual, para o PDF
+			
+			/* duplas de cada domingo: usa o que você alterou; se não alterou, usa o revezamento automático */
+			function slotsRacao(ano,mes,nomes){
+				return escalaRacao(ano,mes,nomes).map(it=>{
+					const s = racaoDados[it.dia];
+					const ok = s && s.every(n => !n || nomes.includes(n));
+					const slots = ok ? [s[0] || "", s[1] || ""] : [it.nomes[0] || "", it.nomes[1] || ""];
+					return {dia: it.dia, slots};
+				});
+			}
+			
+			function setRacao(dia,pos,nome){
+				const ano = Number(document.getElementById("escAno").value);
+				const mes = Number(document.getElementById("escMes").value);
+				const nomes = funcionarios.filter(n => escDados[n]);
+				const atual = slotsRacao(ano,mes,nomes).find(x => x.dia === dia).slots.slice();
+				atual[pos] = nome;
+				racaoDados[dia] = atual;
+			}
+			
+			function racaoAutomatica(){
+				racaoDados = {};
+				renderRacao();
+			}
+			
+			function renderRacao(){
+				const ano = Number(document.getElementById("escAno").value);
+				const mes = Number(document.getElementById("escMes").value);
+				const box = document.getElementById("racaoBox");
+				const nomes = funcionarios.filter(n => escDados[n]);
+				const lista = slotsRacao(ano,mes,nomes);
+				if(!lista.length){ box.innerHTML = ""; return; }
+			
+				const opts = sel => `<option value="">—</option>` +
+					nomes.map(n => `<option${n === sel ? " selected" : ""}>${n}</option>`).join("");
+			
+				let h = `<h3 style="margin:0 0 8px">🐾 Escala da ração (domingos)
+					<small style="color:var(--muted);font-weight:400">só aparece no PDF, não altera o ponto</small></h3>
+					<button onclick="racaoAutomatica()">↺ Sugerir automático</button>
+					<div style="overflow-x:auto"><table><thead><tr>`;
+				lista.forEach(it => h += `<th>DOM ${pad2(it.dia)}/${pad2(mes+1)}</th>`);
+				h += `</tr></thead><tbody><tr>`;
+				lista.forEach(it => {
+					h += `<td>
+						<select onchange="setRacao(${it.dia},0,this.value)">${opts(it.slots[0])}</select><br>
+						<select onchange="setRacao(${it.dia},1,this.value)" style="margin-top:4px">${opts(it.slots[1])}</select>
+					</td>`;
+				});
+				box.innerHTML = h + `</tr></tbody></table></div>`;
+			}
 			function gerarEscala(ano,mes,nomes,fixos){
 				const total = new Date(ano,mes+1,0).getDate();
 				const semanas = semanasEsc(ano,mes);
@@ -697,6 +749,11 @@
 				funcionarios.forEach(n => { if(salvo[n]) escDados[n] = salvo[n]; });
 				const faltam = funcionarios.filter(n => !escDados[n]);
 				Object.assign(escDados, gerarEscala(ano,mes,faltam,escDados)); // gera só quem não tem escala salva
+				racaoDados = {};
+				try{
+					const rs = await getDoc(doc(db,"escalas_racao",`${ano}_${mes}`));
+					if(rs.exists()) racaoDados = rs.data().dados || {};
+				}catch(e){ console.error(e); }
 				renderEscala();
 			}
 
@@ -730,7 +787,7 @@
 				const info = document.getElementById("escInfo"), t = document.getElementById("escTabela");
 				if(!semanas.length){
 					info.innerText = "Esta competência é anterior a 16/12/2026: jornada antiga, sem escala.";
-					t.innerHTML = ""; return;
+					t.innerHTML = ""; document.getElementById("racaoBox").innerHTML = ""; return;
 				}
 				info.innerText = "Clique na célula para alternar T (trabalho) / F (folga). Domingo é folga fixa de todos; a outra folga cai de segunda a sábado. Semanas de segunda a domingo. Dias antes de 16/12/2026 não entram. Clique em Salvar para valer no ponto.";
 				let h = `<thead><tr><th>Funcionário</th>`;
@@ -754,6 +811,7 @@
 					}).join(" · ") + `</td>` + colDomingo(arr,semanas,ano,mes) + `</tr>`;
 				});
 				t.innerHTML = h + `</tbody>`;
+				renderRacao();
 			}
 
 			async function salvarEscala(){
@@ -763,6 +821,9 @@
 				Object.keys(escDados).forEach(n => dados[n] = escDados[n].join(""));
 				await setDoc(doc(db,"escalas",`${ano}_${mes}`),{
 					mes: String(mes), ano: String(ano), dados, atualizado: Date.now()
+				});
+				await setDoc(doc(db,"escalas_racao",`${ano}_${mes}`),{
+					mes: String(mes), ano: String(ano), dados: racaoDados, atualizado: Date.now()
 				});
 				alert("✅ Escala salva!");
 				await atualizarTabela();
@@ -917,7 +978,8 @@
 				/* ===== ESCALA RAÇÃO (embaixo da escala original) ===== */
 				let yAtual = yFim;
 				if(comRacao){
-					const lista = escalaRacao(ano,mes,nomes);
+				const lista = slotsRacao(ano,mes,nomes)
+					.map(x => ({dia: x.dia, nomes: [...new Set(x.slots.filter(Boolean))]}));
 					if(lista.length){
 						let yr = yFim + gap;
 						const cw = tableTotalW / lista.length;
