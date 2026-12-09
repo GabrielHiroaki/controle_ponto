@@ -583,7 +583,7 @@
 					mf = Math.max(mf, cf);
 					mt = Math.max(mt, ct);
 				}
-				return {mf, mt};
+				return {mf, mt, ct};   // ct = dias de trabalho seguidos no final do trecho
 			}
 			function colDomingo(arr,semanas,ano,mes){
 				const doms = semanas.flat().filter(d => new Date(ano,mes,d).getDay() === 0);
@@ -592,6 +592,7 @@
 				return `<td class="${cls}" style="white-space:nowrap;font-weight:600">${f}/${doms.length}</td>`;
 			}
 			const DOMINGO_FOLGAM = 2; // quantos funcionários folgam em cada domingo (revezamento)
+			const MAX_DIAS_SEGUIDOS = 5; // máximo de dias seguidos de trabalho antes de uma folga
 			
 			function gerarEscala(ano,mes,nomes,fixos){
 				const total = new Date(ano,mes+1,0).getDate();
@@ -657,10 +658,12 @@
 						let melhor = null, melhorScore = Infinity;
 						opcoes.forEach(op=>{
 							op.dias.forEach(d => arr[d-1] = "F");
-							const {mf,mt} = sequenciaMax(arr, fimSemana);
+							const {mf,mt,ct} = sequenciaMax(arr, fimSemana);
 							op.dias.forEach(d => arr[d-1] = "T");
 			
-							const penal = Math.max(0, mf-2)*10000 + Math.max(0, mt-6)*5000;
+							const penal = Math.max(0, mf-2)*10000
+							            + Math.max(0, mt-MAX_DIAS_SEGUIDOS)*5000
+							            + Math.max(0, ct-(MAX_DIAS_SEGUIDOS-1))*2000;
 							const balanco = op.dias.reduce((s,d)=>s+(cont[d]||0),0)*100;   // evita vários folgando no mesmo dia
 							const rodizio = (((op.i-(k+w))%n)+n)%n;
 							const score = penal + balanco + rodizio + op.gap;
