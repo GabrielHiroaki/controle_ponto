@@ -1096,19 +1096,42 @@
 
 				await salvarGrat();
 			}
-			/* ========= FERIADOS AUTOMÁTICOS ========= */
+			/* Domingo de Páscoa (algoritmo de Meeus/Jones/Butcher) */
+			function pascoa(ano){
+				const a = ano % 19, b = Math.floor(ano/100), c = ano % 100;
+				const d = Math.floor(b/4), e = b % 4;
+				const f = Math.floor((b+8)/25), g = Math.floor((b-f+1)/3);
+				const h = (19*a + b - d - g + 15) % 30;
+				const i = Math.floor(c/4), k = c % 4;
+				const l = (32 + 2*e + 2*i - h - k) % 7;
+				const m = Math.floor((a + 11*h + 22*l)/451);
+				const mes = Math.floor((h + l - 7*m + 114)/31);       // 3 = março, 4 = abril
+				const dia = ((h + l - 7*m + 114) % 31) + 1;
+				return new Date(ano, mes-1, dia);
+			}
+			/* ========= FERIADOS AUTOMÁTICOS (Terenos/MS) ========= */
 			function feriadosAutomaticos(ano){
+				const p = pascoa(ano);
+				const apartirDaPascoa = n => {
+					const d = new Date(p.getFullYear(), p.getMonth(), p.getDate() + n);
+					return d.getFullYear() + "-" + pad2(d.getMonth()+1) + "-" + pad2(d.getDate());
+				};
+			
 				return [
 					{ data: `${ano}-01-01`, nome: "Confraternização Universal" },
+					{ data: apartirDaPascoa(-47), nome: "Carnaval", novo: true },          // terça-feira de Carnaval
+					{ data: apartirDaPascoa(-2),  nome: "Sexta Feira Santa", novo: true },
 					{ data: `${ano}-04-21`, nome: "Tiradentes" },
 					{ data: `${ano}-05-01`, nome: "Dia do Trabalho" },
+					{ data: `${ano}-05-08`, nome: "Aniversário de Terenos", novo: true },
 					{ data: `${ano}-06-13`, nome: "Santo Antônio (Municipal)" },
 					{ data: `${ano}-09-07`, nome: "Independência do Brasil" },
 					{ data: `${ano}-10-12`, nome: "Nossa Senhora Aparecida" },
 					{ data: `${ano}-11-02`, nome: "Finados" },
 					{ data: `${ano}-11-15`, nome: "Proclamação da República" },
+					{ data: `${ano}-11-20`, nome: "Consciência Negra", novo: true },
 					{ data: `${ano}-12-25`, nome: "Natal" }
-				];
+				].filter(f => !f.novo || ano >= 2026);   // os 4 novos só valem de 2026 em diante (protege meses antigos)
 			}
 			
 			function feriadosDoAno(ano){
