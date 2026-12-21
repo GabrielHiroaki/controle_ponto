@@ -2703,12 +2703,9 @@
 				}
 				if(racaoKey !== key) return;   // trocou de mês enquanto carregava
 				racaoMarks = salvo || {};
-				racaoCompletar();
-				if(!salvo) racaoEquilibrar();
-			}else{
-				if(!racaoMarks) return;        // ainda carregando
-				racaoCompletar();              // folga mudou: substitui só quem não pode mais
-			}
+				}else{
+				    if(!racaoMarks) return;
+				}
 			renderRacao();
 		}
 		
