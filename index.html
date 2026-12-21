@@ -339,6 +339,15 @@
 			<button class="danger" onclick="fecharEscalas()">Fechar</button>
 			<div id="escInfo" style="margin:10px 0;font-size:13px;color:var(--muted)"></div>
 			<div style="overflow-x:auto"><table id="escTabela"></table></div>
+			<div id="racaoBox" style="margin-top:24px;border-top:1px solid var(--border)">
+				<h3>🐄 Escala de ração</h3>
+				<button onclick="gerarRacao()">⚙️ Gerar ração</button>
+				<button class="success" onclick="salvarRacao()">💾 Salvar ração</button>
+				<button onclick="exportarRacaoPDF()">📄 PDF (RAÇÃO)</button>
+				<div style="margin:10px 0;font-size:13px;color:var(--muted)">Clique para marcar ou tirar o X. Folgas e feriados ficam bloqueados. Vermelho no total do dia = diferente de 2 pessoas.</div>
+				<div style="overflow-x:auto"><table id="racaoTabela"></table></div>
+				<div id="racaoResumo" style="margin-top:12px;font-size:14px"></div>
+			</div>
 		</div>
 		</div>
         <script type="module">
@@ -1409,6 +1418,13 @@
 						await setDoc(doc(db,"escalas",d.id),{...d.data(), dados});
 					}
 				}
+				const racSnap = await getDocs(collection(db,"escalasRacao"));
+				for(const r of racSnap.docs){
+					const dados = r.data().dados || {};
+					Object.keys(dados).forEach(d => dados[d] = dados[d].map(n => n === antigo ? novo : n));
+					await setDoc(doc(db,"escalasRacao",r.id), {...r.data(), dados});
+				}
+				racaoKey = "";
                 // atualiza lista local
                 funcionarios = funcionarios.map(f => f === antigo ? novo : f);
                 await salvarFuncs();
@@ -2592,6 +2608,255 @@
 
             window.addEventListener("load", atualizarUltimoBackup);
             window.addEventListener("load", iniciarSistema);
+		</script>
+		<script>
+		const RACAO_POR_DIA = 2;
+		let racaoKey = "";       // mês que está na tela
+		let racaoMarks = null;   // { dia: [nomes] }
+		
+		function racaoMes(){
+			const ano = Number(document.getElementById("escAno").value);
+			const mes = Number(document.getElementById("escMes").value);
+			return { ano, mes, key: `${ano}_${mes}`, dias: semanasEsc(ano,mes).flat() };
+		}
+		function racaoEhFeriado(ano,mes,d){
+			return feriadosDoAno(ano).some(f => f.data === dataStrDia(ano,mes,d));
+		}
+		function racaoNomes(){ return funcionarios.filter(n => escDados[n]); }
+		
+		/* quem pode tratar no dia: está trabalhando e não é feriado */
+		function racaoDisponiveis(d){
+			const {ano,mes} = racaoMes();
+			if(racaoEhFeriado(ano,mes,d)) return [];
+			return racaoNomes().filter(n => escDados[n][d-1] === "T");
+		}
+		function racaoContar(){
+			const cont = {};
+			racaoNomes().forEach(n => cont[n] = 0);
+			racaoMes().dias.forEach(d => (racaoMarks[d] || []).forEach(n => cont[n]++));
+			return cont;
+		}
+		
+		/* completa cada dia até 2 pessoas: menos vezes primeiro, depois quem está há mais tempo sem ir */
+		function racaoCompletar(){
+			const {mes,dias} = racaoMes();
+			const nomes = racaoNomes();
+			// tira quem passou a estar de folga (ou dia que virou feriado)
+			dias.forEach(d => {
+				const disp = racaoDisponiveis(d);
+				racaoMarks[d] = (racaoMarks[d] || []).filter(n => disp.includes(n));
+			});
+			const cont = racaoContar(), ultimo = {};
+			dias.forEach(d => {
+				const rodizio = n => (nomes.indexOf(n) + d + mes) % nomes.length;
+				const livres = racaoDisponiveis(d)
+					.filter(n => !racaoMarks[d].includes(n))
+					.sort((a,b) => cont[a]-cont[b] || (ultimo[a]||0)-(ultimo[b]||0) || rodizio(a)-rodizio(b));
+				livres.slice(0, Math.max(0, RACAO_POR_DIA - racaoMarks[d].length)).forEach(n => {
+					racaoMarks[d].push(n); cont[n]++;
+				});
+				racaoMarks[d].forEach(n => ultimo[n] = d);
+			});
+		}
+		
+		/* troca dias de quem tem mais vezes para quem tem menos */
+		function racaoEquilibrar(){
+			const {dias} = racaoMes();
+			for(let volta=0; volta<500; volta++){
+				const cont = racaoContar();
+				const ordem = racaoNomes().sort((a,b) => cont[a]-cont[b]);
+				let trocou = false;
+				for(const mais of [...ordem].reverse()){
+					for(const menos of ordem){
+						if(cont[mais] - cont[menos] < 2) continue;
+						const d = dias.find(x => racaoMarks[x].includes(mais) &&
+							!racaoMarks[x].includes(menos) && racaoDisponiveis(x).includes(menos));
+						if(d){
+							racaoMarks[d][racaoMarks[d].indexOf(mais)] = menos;
+							trocou = true; break;
+						}
+					}
+					if(trocou) break;
+				}
+				if(!trocou) return;
+			}
+		}
+		
+		/* chamada sempre que a escala de trabalho é desenhada */
+		async function atualizarRacao(){
+			const {ano,mes,key,dias} = racaoMes();
+			const box = document.getElementById("racaoBox");
+			box.style.display = dias.length ? "block" : "none";
+			if(!dias.length) return;
+		
+			if(key !== racaoKey){
+				racaoKey = key; racaoMarks = null;
+				document.getElementById("racaoTabela").innerHTML = "";
+				document.getElementById("racaoResumo").innerText = "Carregando...";
+				let salvo = null;
+				try{
+					const snap = await getDoc(doc(db,"escalasRacao",key));
+					if(snap.exists()) salvo = snap.data().dados;
+				}catch(e){
+					console.error("Erro ao carregar ração:", e);
+					alert("Não consegui ler a ração salva. Confira antes de salvar por cima.");
+				}
+				if(racaoKey !== key) return;   // trocou de mês enquanto carregava
+				racaoMarks = salvo || {};
+				racaoCompletar();
+				if(!salvo) racaoEquilibrar();
+			}else{
+				if(!racaoMarks) return;        // ainda carregando
+				racaoCompletar();              // folga mudou: substitui só quem não pode mais
+			}
+			renderRacao();
+		}
+		
+		function gerarRacao(){
+			if(!racaoMarks || !confirm("Gerar novamente a ração deste mês? (só vale depois de Salvar ração)")) return;
+			racaoMarks = {};
+			racaoCompletar();
+			racaoEquilibrar();
+			renderRacao();
+		}
+		
+		function toggleRacao(k,d){
+			const n = funcionarios[k], lista = racaoMarks[d] || [];
+			racaoMarks[d] = lista.includes(n) ? lista.filter(x => x !== n) : [...lista, n];
+			renderRacao();
+		}
+		
+		function renderRacao(){
+			const {ano,mes,dias} = racaoMes();
+			const cont = racaoContar();
+			let h = `<thead><tr><th>Funcionário</th>`;
+			dias.forEach(d => {
+				const fer = racaoEhFeriado(ano,mes,d);
+				h += `<th${fer ? ' style="color:#facc15" title="Feriado"' : ''}>${d}<br>${diasSemana[new Date(ano,mes,d).getDay()]}</th>`;
+			});
+			h += `<th>Vezes</th></tr></thead><tbody>`;
+		
+			racaoNomes().forEach(n => {
+				const k = funcionarios.indexOf(n);
+				h += `<tr><td style="text-align:left;white-space:nowrap">${n}</td>`;
+				dias.forEach(d => {
+					if(!racaoDisponiveis(d).includes(n)){
+						h += `<td style="background:#374151"></td>`;
+						return;
+					}
+					const x = racaoMarks[d].includes(n);
+					h += `<td><button style="min-width:28px;padding:4px;background:${x?"var(--primary)":"#020617"};border:1px solid var(--border)" onclick="toggleRacao(${k},${d})">${x?"X":"&nbsp;"}</button></td>`;
+				});
+				h += `<td><b>${cont[n]}</b></td></tr>`;
+			});
+		
+			h += `<tr><td style="text-align:left;color:var(--muted)">Na ração</td>`;
+			dias.forEach(d => {
+				if(racaoEhFeriado(ano,mes,d)){ h += `<td class="neu">—</td>`; return; }
+				const q = racaoMarks[d].length;
+				h += `<td class="${q === RACAO_POR_DIA ? "pos" : "neg"}">${q}</td>`;
+			});
+			document.getElementById("racaoTabela").innerHTML = h + `<td></td></tr></tbody>`;
+			document.getElementById("racaoResumo").innerHTML =
+				`<b>FUNCIONÁRIOS</b><br>` + racaoNomes().map(n => `${n} - ${cont[n]} vezes`).join("<br>");
+		}
+		
+		async function salvarRacao(){
+			if(!racaoMarks) return;
+			const {key} = racaoMes();
+			try{
+				await setDoc(doc(db,"escalasRacao",key), { dados: racaoMarks, atualizado: Date.now() });
+				alert("✅ Escala de ração salva!");
+			}catch(e){
+				console.error(e);
+				alert("Erro ao salvar a ração: " + e.message);
+			}
+		}
+		
+		function exportarRacaoPDF(){
+			const {ano,mes,dias} = racaoMes();
+			const nomes = racaoNomes();
+			if(!racaoMarks || !dias.length || !nomes.length){ alert("Não há escala de ração para imprimir."); return; }
+		
+			const { jsPDF } = window.jspdf;
+			const pdf = new jsPDF("l","mm","a4");
+			const meses = ["JANEIRO","FEVEREIRO","MARÇO","ABRIL","MAIO","JUNHO","JULHO","AGOSTO","SETEMBRO","OUTUBRO","NOVEMBRO","DEZEMBRO"];
+			const M = 10, nameW = 50, cabH = 11;
+			const cont = racaoContar();
+		
+			pdf.setFont("helvetica","bold"); pdf.setFontSize(20);
+			pdf.text(`ESCALA DE RAÇÃO - ${meses[mes]} / ${ano}`, 148.5, 15, {align:"center"});
+		
+			// mês longo é dividido em 2 faixas
+			const meio = Math.ceil(dias.length/2);
+			const blocos = dias.length > 20 ? [dias.slice(0,meio), dias.slice(meio)] : [dias];
+			const dayW = Math.min(16, (297 - 2*M - nameW) / Math.max(...blocos.map(b => b.length)));
+			const rowH = Math.max(5, Math.min(9, 110 / (nomes.length * blocos.length)));
+			let y = 22;
+		
+			function celula(x,yc,w,h,cinza,texto,tam,esquerda){
+				pdf.setFillColor(cinza);
+				pdf.rect(x,yc,w,h,"FD");
+				if(!texto) return;
+				pdf.setFontSize(tam);
+				pdf.text(texto, esquerda ? x+2 : x+w/2, yc+h/2+tam*0.12, {align: esquerda ? "left" : "center"});
+			}
+		
+			blocos.forEach(b => {
+				if(y + cabH + nomes.length*rowH > 200){ pdf.addPage(); y = 15; }
+				pdf.setDrawColor(90); pdf.setLineWidth(0.2); pdf.setTextColor(0);
+				celula(M, y, nameW, cabH, 255, "Funcionário", 10, true);
+				b.forEach((d,i) => {
+					const x = M + nameW + i*dayW;
+					celula(x, y, dayW, cabH, racaoEhFeriado(ano,mes,d) ? 160 : 255, "", 8);
+					pdf.setFontSize(7);
+					pdf.text(diasSemana[new Date(ano,mes,d).getDay()], x+dayW/2, y+4, {align:"center"});
+					pdf.setFontSize(10);
+					pdf.text(String(d), x+dayW/2, y+9, {align:"center"});
+				});
+				y += cabH;
+				nomes.forEach(n => {
+					celula(M, y, nameW, rowH, 255, n, 9, true);
+					b.forEach((d,i) => {
+						const fer = racaoEhFeriado(ano,mes,d);
+						const folga = escDados[n][d-1] === "F";
+						const x = racaoMarks[d].includes(n) ? "X" : "";
+						celula(M + nameW + i*dayW, y, dayW, rowH, fer ? 160 : (folga ? 215 : 255), x, 12);
+					});
+					y += rowH;
+				});
+				y += 6;
+			});
+		
+			// legenda
+			if(y > 190){ pdf.addPage(); y = 15; }
+			pdf.setFont("helvetica","normal"); pdf.setFontSize(9);
+			celula(M, y, 6, 4, 215, "", 9); pdf.text("Folga", M+8, y+3);
+			celula(M+30, y, 6, 4, 160, "", 9); pdf.text("Feriado (sem escala)", M+38, y+3);
+			pdf.text("X = escala de ração", M+85, y+3);
+			y += 12;
+		
+			// quantidade de vezes, fora do quadro
+			if(y + 10 > 200){ pdf.addPage(); y = 15; }
+			pdf.setFont("helvetica","bold"); pdf.setFontSize(11);
+			pdf.text("FUNCIONÁRIOS", M, y);
+			pdf.setFont("helvetica","normal"); pdf.setFontSize(10);
+			y += 6;
+			nomes.forEach(n => {
+				if(y > 202){ pdf.addPage(); y = 15; }
+				pdf.text(`${n} - ${cont[n]} vezes`, M, y);
+				y += 5;
+			});
+		
+			pdf.save(`Escala_Racao_${pad2(mes+1)}_${ano}.pdf`);
+		}
+		
+		/* liga a ração à escala existente sem alterar o código dela */
+		const renderEscalaOriginal = renderEscala;
+		renderEscala = function(){
+			renderEscalaOriginal();
+			atualizarRacao();
+		};
 		</script>
 	</body>
 </html>
