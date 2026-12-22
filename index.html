@@ -952,12 +952,6 @@
 								pdf.setFontSize(fs);
 								pdf.text("F", x + dayW/2, y + rowH/2 + fs*0.14, {align:"center"});
 							}
-							else if(ehFerDia){
-								pdf.setTextColor(0);
-								pdf.setFont("helvetica","bold");
-								pdf.setFontSize(fs);
-								pdf.text("-", x + dayW/2, y + rowH/2 + fs*0.14, {align:"center"});
-							}
 						});
 					});
 			
@@ -997,7 +991,7 @@
 				pdf.text("Branco = Trabalho", x0 + 48, yl);
 			
 				pdf.setFillColor(COR_FERIADO);  pdf.rect(x0 + 100, yl-3.5, 6, 5, "FD");
-				pdf.text("- = Feriado", x0 + 108, yl);
+				pdf.text("Feriado", x0 + 108, yl);
 			
 				pdf.setFontSize(9);
 				feriadosMes.forEach((f,i)=>{
