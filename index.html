@@ -805,7 +805,7 @@
 					let ok;
 					if(dow === 0) ok = folgando[d] === DOMINGO_FOLGAM;                      // domingo: 2 folgando
 					else if(dow === 1) ok = qtdFunc - folgando[d] >= MIN_TRABALHANDO_SEGUNDA; // segunda: 3 trabalhando
-					else ok = folgando[d] <= 1;                                             // demais dias
+					else ok = folgando[d] <= 2;                                                  // demais dias
 					h += `<td class="${ok ? "pos" : "neg"}" style="font-weight:600">${folgando[d]}</td>`;
 				}
 				h += `<td></td><td></td></tr>`;
