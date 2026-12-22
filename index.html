@@ -809,13 +809,6 @@
 					h += `<td class="${ok ? "pos" : "neg"}" style="font-weight:600">${folgando[d]}</td>`;
 				}
 				h += `<td></td><td></td></tr>`;
-				for(let d=1; d<=total; d++){
-					if(dataStrDia(ano,mes,d) < DATA_NOVA_JORNADA){ h += `<td class="neu">—</td>`; continue; }
-					const dom = new Date(ano,mes,d).getDay() === 0;
-					const cls = dom ? "neu" : (folgando[d] > 1 ? "neg" : "pos");
-					h += `<td class="${cls}" style="font-weight:600">${folgando[d]}</td>`;
-				}
-				h += `<td></td><td></td></tr>`;
 			
 				t.innerHTML = h + `</tbody>`;
 			}
